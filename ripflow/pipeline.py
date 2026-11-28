@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import albumstate, changes, disclog
+from . import albumstate, changes, disclog, lyrics
 from .config import attention, log
 from .animated import Unavailable as AnimatedUnavailable, animated_cover
 from .cover import (apple_album_id, find_cover, is_animated, migrate_legacy_names, oversized_animation,
@@ -124,7 +124,7 @@ GENERATED = ["discid.txt", albumstate.FILE, "dr.txt", "dr-disc*.txt", "rip.log",
 GENERATED_COVERS = ["cover.jpg", "cover.webp", "cover orig.jpg", "cover orig.webp"]
 
 
-PER_TRACK = {".lrc", ".elrc"}     # files that belong to one track and must keep its name
+PER_TRACK = {".lrc", ".elrc", ".txt"}   # files that belong to one track and must keep its name
 _NUMBERED = re.compile(r"(?:^|\s-\s)(?:(\d{1,2})-)?(\d{1,3})(?:\.|\s|-|_)+\s*(.*)$")
 
 
@@ -171,9 +171,10 @@ def plan_extras(cfg: dict, src_dir: Path, dest_dir: Path, tracks: list[dict], di
     still = cfg["cover"]["animated_still_name"]
     skip = [g.lower() for g in GENERATED + ((GENERATED_COVERS + [still, Path(still).stem + ".webp"])
                                             if covers_managed else [])]
+    # .txt files come along only as a track's plain lyrics (named after it): see below
     files = [f for f in sorted(src_dir.iterdir(), key=lambda p: natural_key(p.name))
              if f.is_file() and not any(fnmatch.fnmatchcase(f.name.lower(), g) for g in skip)
-             and any(fnmatch.fnmatchcase(f.name.lower(), p) for p in patterns)]
+             and (any(fnmatch.fnmatchcase(f.name.lower(), p) for p in patterns) or f.suffix.lower() == ".txt")]
     exact = lambda f: next((t for t in tracks if t["src"].lower() == f.stem.lower()), None)
     chosen = {f: exact(f) for f in files}
     # Per file, not per album: a lyric file still named like its track keeps that match, and
@@ -194,6 +195,8 @@ def plan_extras(cfg: dict, src_dir: Path, dest_dir: Path, tracks: list[dict], di
     plan = []
     for f in files:
         t = chosen[f]
+        if t is None and f.suffix.lower() == ".txt" and not any(fnmatch.fnmatchcase(f.name.lower(), p) for p in patterns):
+            continue                          # a text file that is not a track's lyrics
         target = dest_dir / ((t["new"] + f.suffix) if t else f.name)
         if not _same(f, target):
             plan.append((f, target))
@@ -537,10 +540,20 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         if not ask_now:
             animated = make_animated()
 
+    # lyrics from LRCLIB, looked up now, written in step 6 ----------------------
+    lyric_plan = _plan_lyrics(cfg, items, targets, extras, dest_dir, memory, disc, artist, title, say) \
+        if cfg["lyrics"]["enabled"] and not (unknown and not have_tags) else None
+    if lyric_plan:
+        extras[:] = [(f, t) for f, t in extras if t not in lyric_plan.drop]   # plain .txt now hidden
+        if lyric_plan.memory:
+            learned["lyrics"] = lyric_plan.memory
+
     # --ask: show everything that is about to change and wait for your answer ---------
     if ask_now:
         rows = _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, cover,
                             renamed + ([parked] if parked else []), anim_plan, no_cover)
+        if lyric_plan:
+            rows.append(("lyrics", lyric_plan.before, lyric_plan.after))
         print(f"\n== Proposed changes: {out.label} ==")
         if album:
             facts = [x for x in (album.country, album.date, album.media, ", ".join(album.labels[:2]),
@@ -613,6 +626,13 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             say(f"  extra not copied, {t.name} already exists in the destination")
             continue
         relocate(str(f), str(t))
+    if lyric_plan:
+        for path, text in lyric_plan.writes:
+            if not path.exists():
+                path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+        for path in lyric_plan.drop:
+            if path.is_file() and path.parent == dest_dir:
+                path.unlink()             # plain lyrics that would hide the new synced ones
     for it, tgt in zip(items, targets):
         if not _same(it.src, tgt):
             relocate(str(it.src), str(tgt))
@@ -695,6 +715,87 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     return _finish(cfg, out, dry_run)
 
 
+@dataclass
+class LyricPlan:
+    writes: list = field(default_factory=list)   # (path, text)
+    drop: set = field(default_factory=set)       # plain .txt in the destination to remove / not bring
+    memory: dict = field(default_factory=dict)   # ripflow.json "lyrics"
+    before: str = ""
+    after: str = "unchanged"
+
+
+def _plan_lyrics(cfg, items, targets, extras, dest_dir, memory, disc, artist, album_title, say) -> LyricPlan:
+    """Per track: what lyrics it has (files coming along or already there, embedded tags),
+    and for tracks without synced lyrics, what LRCLIB has. Nothing is written here."""
+    c = cfg["lyrics"]
+    plan = LyricPlan()
+    old = memory.get("lyrics") or {}
+    recent = bool(old.get("checked")) and albumstate.days_since(old["checked"]) < int(c["recheck_days"])
+    missing, instrumental = set(old.get("missing") or []), set(old.get("instrumental") or [])
+    have_synced = have_plain = found_synced = found_plain = 0
+    unreachable = False
+    coming = {t.name.lower() for f, t in extras}
+    say("\n== Lyrics ==")
+    for it, tgt in zip(items, targets):
+        key = f"{disc or 1}-{it.track}"
+        files = {suf: dest_dir / (tgt.stem + suf) for suf in lyrics.SYNCED + lyrics.PLAIN}
+        exists = {suf for suf, p in files.items() if p.name.lower() in coming or p.exists()}
+        tags = it.tags if it.tags is not None else it.info.tags
+        emb_synced, emb_plain = lyrics.embedded({**it.info.tags, **tags})
+        if exists & set(lyrics.SYNCED) or emb_synced:
+            have_synced += 1
+            missing.discard(key)
+            continue
+        plain_here = bool(exists & set(lyrics.PLAIN)) or emb_plain
+        have_plain += plain_here
+        if key in instrumental or (recent and key in missing):
+            continue
+        song = (tags.get("TITLE") or [it.title])[0]
+        singer = (tags.get("ARTIST") or [artist])[0]
+        secs = it.info.total_samples / it.info.sample_rate if it.info.sample_rate else 0
+        if unreachable:
+            continue
+        hit, error = lyrics.safe_lookup(cfg, singer, song, album_title, secs)
+        if error:
+            say(f"  LRCLIB could not be asked ({error}) - lyrics left for next time")
+            unreachable = True            # not recorded: asked again next time
+            continue
+        if hit is None:
+            missing.add(key)
+            say(f"  track {it.track}: nothing on LRCLIB")
+        elif hit.instrumental:
+            instrumental.add(key)
+            missing.discard(key)
+            say(f"  track {it.track}: instrumental ({hit.what})")
+        elif hit.synced:
+            plan.writes.append((files[".lrc"], hit.synced))
+            found_synced += 1
+            missing.discard(key)
+            say(f"  track {it.track}: synced lyrics -> {files['.lrc'].name}  ({hit.what})")
+            if c["remove_hidden_plain"] and ".txt" in exists:
+                plan.drop.add(files[".txt"])
+                say(f"    plain {files['.txt'].name} removed: it would hide the synced lyrics")
+        elif hit.plain and not plain_here:
+            plan.writes.append((files[".txt"], hit.plain))
+            found_plain += 1
+            missing.discard(key)
+            say(f"  track {it.track}: plain lyrics only -> {files['.txt'].name}  ({hit.what})")
+        else:
+            missing.add(key)                  # only plain, and the track has plain already
+    n = len(items)
+    plan.before = f"{have_synced} synced, {have_plain} plain, of {n}"
+    if found_synced or found_plain or plan.drop:
+        plan.after = ", ".join(x for x in (found_synced and f"+{found_synced} synced",
+                                            found_plain and f"+{found_plain} plain",
+                                            plan.drop and f"{len(plan.drop)} plain removed") if x) + " (LRCLIB)"
+    if missing != set(old.get("missing") or []) or instrumental != set(old.get("instrumental") or []) \
+            or found_synced or found_plain:
+        plan.memory = {"checked": albumstate.today(), "missing": sorted(missing), "instrumental": sorted(instrumental)}
+    if have_synced == n:
+        say("  every track has synced lyrics")
+    return plan
+
+
 def _current_still(cfg: dict, *folders: Path) -> Path | None:
     """The still cover image already in the album folder, if any."""
     still = cfg["cover"]["animated_still_name"]
@@ -771,6 +872,8 @@ def _nothing_to_change(rows, same_embed: bool, cover) -> bool:
             return not after.startswith(("looked for", "made again"))
         if what in ("dynamic range", "ReplayGain"):
             return before != changes.NONE
+        if what == "lyrics":
+            return after == "unchanged"
         return False                       # renamed files, tags, cover file renames
     return all(unchanged(*r) for r in rows)
 

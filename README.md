@@ -59,6 +59,28 @@ into a library that may be on another machine.
   and so on for multi-disc sets), replaced on each run; `logs/reports/` keeps every run.
 - If the tray closes itself on the same disc, it is recognised and not ripped again.
 
+## Lyrics
+
+`process` (and so `watch` and `review`) fetches lyrics from [LRCLIB](https://lrclib.net) and saves
+them next to each track, where Jellyfin and Navidrome find them: `<track>.lrc` for synced
+lyrics, `<track>.txt` for plain ones when that is all LRCLIB has. Each track is handled on its own:
+
+- A track that already has synced lyrics - a `.lrc` / `.elrc` file, or time-stamped lyrics in
+  its LYRICS tag - is left alone.
+- A track with only plain lyrics still gets synced ones if LRCLIB has them; its plain `.txt` is
+  then removed (`remove_hidden_plain`), since it would hide them.
+- The search leaves the album out (`use_album = false`; editions are named in too many ways) and
+  keeps only results within 15 s of the track's length (`duration_tolerance`), preferring synced
+  lyrics, then the closest length, from the same artist.
+- A track LRCLIB has nothing for is noted in `ripflow.json` (`"lyrics": {"missing": [...]}`) and
+  asked again after `recheck_days` (30); one LRCLIB marks instrumental is not asked again.
+- If LRCLIB cannot be reached, the album's remaining tracks are left for the next run.
+
+The lookups happen before anything is written, so `--ask` / `review` show them as a row ("lyrics:
++7 synced (LRCLIB)"), and an album where nothing new turns up still counts as needing no changes.
+Settings are under `[lyrics]`; `enabled = false` turns it off. A plain `.txt` named after a track
+is brought along with it like a `.lrc`; other `.txt` files are not.
+
 ## Disc IDs
 
 A disc ID read from the CD identifies it on MusicBrainz exactly. One worked out from the files'

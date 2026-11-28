@@ -100,6 +100,16 @@ DEFAULTS: dict = {
         "keep": ["ALBUM DYNAMIC RANGE", "DYNAMIC RANGE", "ISRC", "LYRICS", "UNSYNCEDLYRICS",
                  "MUSICBRAINZ_DISCID", "UPC"],
     },
+    # Lyrics from LRCLIB (lrclib.net) next to each track: <track>.lrc (synced) or <track>.txt
+    # (plain). A track that already has synced lyrics is left alone.
+    "lyrics": {
+        "enabled": True,
+        "duration_tolerance": 15,       # seconds: results whose length differs more are ignored
+        "use_album": False,             # search with the album title too (editions vary a lot)
+        "remove_hidden_plain": True,    # delete a track's plain .txt once it has synced lyrics
+        "recheck_days": 30,             # a track LRCLIB had nothing for is asked again after this
+        "interval": 0.2,                # seconds between LRCLIB requests
+    },
     "files": {
         # Other files that `process` brings along from the source folder (like Picard's
         # "move additional files"). Lyric files named after a track are renamed with it.

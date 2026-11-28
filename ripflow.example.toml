@@ -94,6 +94,14 @@ library = 'D:\Music'             # finished albums land here: <library>/<artist>
 # enabled = true
 # args = ["easy", "--output", "{album}"]   # {album} = the finished album folder
 
+[lyrics]
+# enabled = true                   # fetch lyrics from LRCLIB: <track>.lrc (synced) or <track>.txt (plain)
+# duration_tolerance = 15          # seconds; results whose length differs more are ignored
+# use_album = false                # search with the album title too
+# remove_hidden_plain = true       # delete a track's plain .txt once it has synced lyrics
+# recheck_days = 30                # ask LRCLIB again about tracks it had nothing for after this
+# interval = 0.2                   # seconds between LRCLIB requests
+
 [network]
 # retries = 5                      # a failed web request (no connection, timeout, service busy/down) is
 # retry_wait = 5                   # retried this often, pausing 5, 10, 20, 40, 60 s; each pause is logged

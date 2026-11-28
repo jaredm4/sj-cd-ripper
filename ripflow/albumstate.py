@@ -56,5 +56,14 @@ def update(folder: Path, **sections: dict | None) -> dict:
     return data
 
 
+def days_since(day: str) -> int:
+    """Days from a date written by today() until now (a large number if it can't be read)."""
+    import datetime
+    try:
+        return (datetime.date.today() - datetime.date.fromisoformat(day[:10])).days
+    except ValueError:
+        return 10 ** 6
+
+
 def today() -> str:
     return datetime.now().strftime("%Y-%m-%d")
