@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import re
 from pathlib import Path
 
 NONE = "(none)"
@@ -91,11 +92,16 @@ def render(rows: list[tuple[str, str, str]], width: int | None = None) -> str:
     return "\n".join(out)
 
 
-def ask(view=None) -> str:
-    """y, n or s. Anything else (or just Enter) asks again; case does not matter. With `view`
-    (a function), v calls it - shows the cover art before/after - and asks again."""
+_MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def ask(view=None, check=None) -> str:
+    """y, n, s, or a MusicBrainz release id ("id:<mbid>") pasted as an id or a link. Anything
+    else (or just Enter) asks again; case does not matter. With `view` (a function), v calls it
+    - shows the cover art before/after - and asks again. With `check`, a pasted release is
+    first passed to it: it returns an error to show (then the question comes again) or "" (ok)."""
     prompt = ("Apply these changes? y = yes, n = no (pick another release), s = skip album"
-              + (", v = view cover art" if view else "") + ": ")
+              + (", v = view cover art" if view else "") + ", or paste a release id/link: ")
     while True:
         try:
             answer = input(prompt).strip().lower()
@@ -110,7 +116,16 @@ def ask(view=None) -> str:
             return "n"
         if answer in ("s", "skip"):
             return "s"
-        print("  please answer y, n or s" + (", or v to view the cover art" if view else ""))
+        m = _MBID.search(answer)
+        if m:
+            mbid = m.group(0).lower()
+            problem = check(mbid) if check else ""
+            if not problem:
+                return "id:" + mbid
+            print(f"  {problem}")
+            continue
+        print("  please answer y, n or s" + (", or v to view the cover art" if view else "")
+              + ", or paste a release id/link")
 
 
 def art_preview(tiles: list[tuple[str, bytes | None]], size: int = 420) -> Path | None:

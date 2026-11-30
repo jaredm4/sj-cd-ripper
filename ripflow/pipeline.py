@@ -22,7 +22,7 @@ from .cover import (apple_album_id, find_cover, is_animated, migrate_legacy_name
 from .dr import measure_album, write_log as write_dr_log
 from .discid import Toc, toc_from_param, toc_from_samples
 from .flacfile import FlacError, FlacInfo, read_info, read_picture, write_tags
-from .musicbrainz import Album, MusicBrainz, identify
+from .musicbrainz import Album, MusicBrainz, identify, release_fits
 from .ripper import RipResult
 from .util import AUDIO, NetworkError, NotFound, ascii_punctuation, similar, lead_int, natural_key, safe_component, safe_field
 from .verify import check_many, pick_decoder
@@ -345,7 +345,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     from_cd = bool(rip or known or txt_id or any(src_dir.glob("rip*.log")))
     say(f"  treated as: {'CD rip (prefer CD releases)' if from_cd else 'existing files (prefer Digital Media)'}")
     if turned_down:
-        say(f"  you turned down release {turned_down}; picking again")
+        say(f"  you turned down release {turned_down}; "
+            + (f"using the one you entered, {forced_release}" if forced_release else "picking again"))
     if known and known.get("mcn"):
         # the barcode the disc itself carries decides between releases (not written as a tag)
         id_infos = [dataclasses.replace(i, tags={**i.tags, "DISC_MCN": [known["mcn"]]}) for i in flacs]
@@ -576,7 +577,14 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         view = (lambda: _show_art(cfg, src_dir, dest_dir, files[0], cover, no_cover)) if art_shown else None
         if show_art and view:
             view()
-        answer = changes.ask(view)
+        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, len(files)))
+        if answer.startswith("id:"):
+            # the release you pasted, used like --release: no search for others
+            return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=answer[3:],
+                                  rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
+                                  only_local_art=only_local_art, chooser=chooser, confirm=confirm,
+                                  show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
+                                  turned_down=album.mbid if album else "(no match)")
         if answer == "n":
             if chooser is None:
                 print("  (no release prompt available here, so the album is skipped)")

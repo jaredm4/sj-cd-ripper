@@ -261,6 +261,19 @@ def _media(rel: dict, medium: dict) -> str:
     return (f"{n}x" if n > 1 else "") + (medium.get("format") or "?")
 
 
+def release_fits(mb, mbid: str, ntracks: int) -> str:
+    """For a release id you typed in: "" if it has a disc with that many tracks, else why not."""
+    try:
+        rel = mb.release(mbid)
+    except NotFound:
+        return f"release {mbid} not found on MusicBrainz"
+    except NetworkError as e:
+        return f"MusicBrainz could not be asked ({e})"
+    if not any(len(m.get("tracks") or []) == ntracks for m in rel.get("media") or []):
+        return f"release {mbid} ({rel.get('title', '?')}) has no disc with {ntracks} tracks"
+    return ""
+
+
 def tier_size(ranked: list[Candidate]) -> int:
     """How many candidates match the files as well as the top one does: same barcode/ASIN
     result, same ISRC matches, same release status and same explicit/clean fit. They differ
@@ -475,7 +488,7 @@ def identify(mb: MusicBrainz, cfg: dict, infos: list[FlacInfo], *, discid: str |
         tagged = {i.tag("MUSICBRAINZ_ALBUMID") for i in infos}
         tagged_id = tagged.pop() if len(tagged) == 1 else ""
         lookup_id = discid or (toc.discid if toc and toc.exact else None)
-        for mbid, method, exact in ((forced_release, "forced release id", True),
+        for mbid, method, exact in ((forced_release, "release id you gave", True),
                                     (tagged_id, "MUSICBRAINZ_ALBUMID tag", False)):
             if not mbid or (repick and method.startswith("MUSICBRAINZ")):
                 continue
