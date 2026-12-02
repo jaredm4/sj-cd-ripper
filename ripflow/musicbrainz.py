@@ -55,6 +55,7 @@ class Album:
     tracks: list[Track]
     genres: list[str] = field(default_factory=list)
     disambiguation: str = ""      # MusicBrainz's edition note, e.g. "deluxe edition, explicit"
+    tag_country: str = ""         # RELEASECOUNTRY: see tag_country()
 
     @property
     def various(self) -> bool:
@@ -149,6 +150,15 @@ def release_country(rel: dict, prefs: dict) -> str:
         if c in codes:
             return c
     return next((c for c in codes if c not in avoid), codes[0] if codes else "")
+
+
+def tag_country(rel: dict) -> str:
+    """The RELEASECOUNTRY tag: the release's one region, or for a multi-region release US or XW
+    if it has either (US first), else nothing."""
+    codes = release_countries(rel)
+    if len(codes) <= 1:
+        return codes[0] if codes else ""
+    return next((c for c in ("US", "XW") if c in codes), "")
 
 
 def _completeness(rel: dict, medium: dict) -> int:
@@ -389,7 +399,7 @@ def build_album(rel: dict, medium: dict, prefs: dict | None = None) -> Album:
         artist_sort=sort, artist_ids=artist_ids, artists=artist_names, date=rel.get("date") or "",
         original_date=rg.get("first-release-date") or "",
         country=release_country(rel, prefs or {}) or rel.get("country") or "",
-        disambiguation=rel.get("disambiguation") or "",
+        disambiguation=rel.get("disambiguation") or "", tag_country=tag_country(rel),
         status=(rel.get("status") or "").lower(), release_type="; ".join(t.lower() for t in types if t),
         barcode=rel.get("barcode") or "", labels=labels, catalogs=catalogs, asin=rel.get("asin") or "",
         script=(rel.get("text-representation") or {}).get("script") or "", media=medium.get("format") or "",

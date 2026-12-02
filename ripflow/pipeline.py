@@ -88,7 +88,7 @@ def _album_tags(cfg: dict, album: Album, n: int, info: FlacInfo, discid: str | N
         "ORIGINALYEAR": one(album.original_date[:4]), "GENRE": album.genres,
         "LABEL": album.labels, "CATALOGNUMBER": album.catalogs, "BARCODE": one(album.barcode),
         "ASIN": one(album.asin), "SCRIPT": one(album.script),
-        "MEDIA": one(album.media), "RELEASECOUNTRY": one(album.country),
+        "MEDIA": one(album.media), "RELEASECOUNTRY": one(album.tag_country),
         "RELEASESTATUS": one(album.status), "RELEASETYPE": one(album.release_type),
         "COMPILATION": one(1) if album.various else [],
         "MUSICBRAINZ_ALBUMID": one(album.mbid), "MUSICBRAINZ_RELEASEGROUPID": one(album.group_id),
