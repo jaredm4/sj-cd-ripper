@@ -179,6 +179,9 @@ the animated cover, and the dynamic range and ReplayGain that are measured after
 - `y` - go ahead
 - `n` - wrong release: the release list comes up (ignoring the files' own MusicBrainz id tag),
   you pick another or paste a release link, and you get a new table
+- `d` - drop the comment from the album title: the same release, titled without the comment
+  ripflow added ("Chronicle (Silver Disc Face, Made In Japan)" -> "Chronicle"), and you get a
+  new table. Offered only when the title has such a comment.
 - `s` - skip the album; nothing is changed. If every album was skipped, the exit code is 3.
 - a release id or a MusicBrainz release link, pasted - use that release instead, without searching
   for others (it must have a disc with as many tracks as the files); you get a new table

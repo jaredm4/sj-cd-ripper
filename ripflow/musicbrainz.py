@@ -56,6 +56,7 @@ class Album:
     genres: list[str] = field(default_factory=list)
     disambiguation: str = ""      # MusicBrainz's edition note, e.g. "deluxe edition, explicit"
     tag_country: str = ""         # RELEASECOUNTRY: see tag_country()
+    bare_title: str = ""          # MusicBrainz's title without the comment added to `title`
 
     @property
     def various(self) -> bool:
@@ -400,6 +401,7 @@ def build_album(rel: dict, medium: dict, prefs: dict | None = None) -> Album:
         original_date=rg.get("first-release-date") or "",
         country=release_country(rel, prefs or {}) or rel.get("country") or "",
         disambiguation=rel.get("disambiguation") or "", tag_country=tag_country(rel),
+        bare_title=rel.get("title", ""),
         status=(rel.get("status") or "").lower(), release_type="; ".join(t.lower() for t in types if t),
         barcode=rel.get("barcode") or "", labels=labels, catalogs=catalogs, asin=rel.get("asin") or "",
         script=(rel.get("text-representation") or {}).get("script") or "", media=medium.get("format") or "",

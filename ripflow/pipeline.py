@@ -268,7 +268,7 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
 def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip, no_cover,
                    ignore_local_art=False, only_local_art=False, chooser=None, confirm=False,
                    show_art=False, repick=False, checks=None, turned_down="", prefer_discid=False,
-                   ndiscs=None) -> Outcome:
+                   ndiscs=None, drop_comment=False) -> Outcome:
     src_dir = files[0].parent
     out = Outcome(source=src_dir)
     say = out.report.append
@@ -371,6 +371,9 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
 
     naming = cfg["naming"]
     album = ident.album
+    if drop_comment and album and album.bare_title and album.title != album.bare_title:
+        say(f"  you dropped the title comment: {album.title} -> {album.bare_title}")
+        album = ident.album = dataclasses.replace(album, title=album.bare_title)
     have_tags = not rip and all(i.tag("ALBUM") and i.tag("TITLE") for i in flacs)
     unknown = False
     if album:
@@ -577,7 +580,15 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         view = (lambda: _show_art(cfg, src_dir, dest_dir, files[0], cover, no_cover)) if art_shown else None
         if show_art and view:
             view()
-        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, len(files)))
+        has_comment = bool(album and album.bare_title and album.title != album.bare_title)
+        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, len(files)), drop=has_comment)
+        if answer == "d":
+            # the same release again, titled without its comment: new table, new question
+            return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
+                                  rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
+                                  only_local_art=only_local_art, chooser=chooser, confirm=confirm,
+                                  show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
+                                  drop_comment=True)
         if answer.startswith("id:"):
             # the release you pasted, used like --release: no search for others
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=answer[3:],
