@@ -189,9 +189,11 @@ the animated cover, and the dynamic range and ReplayGain that are measured after
 - `v` - view the cover art: opens a before/after picture (the current cover file, the current
   embedded art, and the new cover) in your default image viewer, then asks again
 
-If nothing would change (no renames, no tag changes, the same cover image and embedded art,
-dynamic range and ReplayGain already measured, no animated cover to look for), you are not
-asked: the log says `No changes needed` and nothing is written or copied.
+`process --ask` asks every time, even when nothing would change, so you can still pick
+another release or drop the title comment. `review` passes over an album where nothing would
+change (no renames, no tag changes, the same cover image and embedded art, dynamic range and
+ReplayGain already measured, no animated cover to look for): the log says `No changes needed`
+and nothing is written or copied. To be asked about such an album, run `process --ask` on it.
 
 Anything else, or just Enter, asks again; upper or lower case both work. `--show-art` opens
 that picture for every album without asking (`v` is not offered with `--no-cover`). Renaming old cover files and making an

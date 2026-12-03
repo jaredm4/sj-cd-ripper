@@ -214,7 +214,7 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
                    forced_release: str | None = None, rip: RipResult | None = None,
                    no_cover: bool = False, ignore_local_art: bool = False, only_local_art: bool = False,
                    chooser=None, confirm: bool = False, show_art: bool = False,
-                   prefer_discid: bool = False) -> list[Outcome]:
+                   prefer_discid: bool = False, always_ask: bool = False) -> list[Outcome]:
     """Process every album found under `folder`. One album = one directory (+ disc number).
 
     confirm (process --ask, review): before changing anything, show a before/after table and
@@ -259,7 +259,7 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
     per_folder = {d: sum(1 for k in groups if k[0] == d) for d, _ in groups}
     return outcomes + [_process_album(cfg, mb, g, infos, move=move, dry_run=dry_run, forced_release=forced_release,
                            rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                           only_local_art=only_local_art, chooser=chooser, confirm=confirm,
+                           only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
                            show_art=show_art, prefer_discid=prefer_discid,
                            ndiscs=None if rip else per_folder[key[0]])
             for key, g in groups.items()]
@@ -268,7 +268,7 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
 def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip, no_cover,
                    ignore_local_art=False, only_local_art=False, chooser=None, confirm=False,
                    show_art=False, repick=False, checks=None, turned_down="", prefer_discid=False,
-                   ndiscs=None, drop_comment=False) -> Outcome:
+                   ndiscs=None, drop_comment=False, always_ask=False) -> Outcome:
     src_dir = files[0].parent
     out = Outcome(source=src_dir)
     say = out.report.append
@@ -569,7 +569,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         for p in out.problems:
             print(f"Attention: {p}")
         same_embed = cover is not None and all(_embedded(f) == cover.embed[0] for f in files)
-        if _nothing_to_change(rows, same_embed, cover):
+        # (with always_ask - `process --ask`, `review --ask` - you are asked anyway)
+        if not always_ask and _nothing_to_change(rows, same_embed, cover):
             out.decision = "unchanged"
             out.dest = src_dir                 # nothing was filed anywhere
             log.info("No changes needed: %s", out.label)
@@ -586,14 +587,14 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             # the same release again, titled without its comment: new table, new question
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
                                   rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                  only_local_art=only_local_art, chooser=chooser, confirm=confirm,
+                                  only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
                                   show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
                                   drop_comment=True)
         if answer.startswith("id:"):
             # the release you pasted, used like --release: no search for others
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=answer[3:],
                                   rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                  only_local_art=only_local_art, chooser=chooser, confirm=confirm,
+                                  only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
                                   show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
                                   turned_down=album.mbid if album else "(no match)")
         if answer == "n":
@@ -603,7 +604,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             else:
                 return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=None,
                                       rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                      only_local_art=only_local_art, chooser=chooser, confirm=confirm,
+                                      only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
                                       show_art=show_art, repick=True, checks=checks, prefer_discid=prefer_discid,
                                       ndiscs=ndiscs,
                                       turned_down=album.mbid if album else "(no match)")

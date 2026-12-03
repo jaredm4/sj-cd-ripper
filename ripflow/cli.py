@@ -47,7 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--auto", action="store_true",
                    help="never ask which release to use; always take the recommended one")
     p.add_argument("--ask", action="store_true",
-                   help="before changing anything, show a before/after table and ask: y = go ahead, "
+                   help="before changing anything, show a before/after table and ask - every time, even "
+                        "when nothing would change: y = go ahead, "
                         f"n = wrong release (pick another), s = skip the album (exit code {SKIPPED} "
                         "if every album was skipped)")
     _art_options(p)
@@ -103,7 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                                   forced_release=a.release, no_cover=a.no_cover,
                                   ignore_local_art=a.ignore_local_art, only_local_art=a.only_local_art,
                                   chooser=None if (a.auto and not a.ask) or not interactive else ask_release,
-                                  confirm=a.ask, show_art=a.show_art, prefer_discid=a.prefer_discid)
+                                  confirm=a.ask, show_art=a.show_art, prefer_discid=a.prefer_discid,
+                                  always_ask=a.ask)
         if a.ask and outcomes and all(o.decision == "skipped" for o in outcomes):
             return SKIPPED
         return 0 if all(o.ok for o in outcomes) else 2
