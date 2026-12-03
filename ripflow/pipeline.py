@@ -23,7 +23,7 @@ from .cover import (apple_album_id, find_cover, is_animated, migrate_legacy_name
 from .dr import measure_album, write_log as write_dr_log
 from .discid import Toc, toc_from_param, toc_from_samples
 from .flacfile import FlacError, FlacInfo, read_info, read_picture, write_tags
-from .musicbrainz import Album, MusicBrainz, identify, release_fits
+from .musicbrainz import Album, MusicBrainz, build_album, identify, other_discs, release_fits
 from .ripper import RipResult
 from .util import AUDIO, NetworkError, NotFound, ascii_punctuation, similar, lead_int, natural_key, safe_component, safe_field
 from .verify import check_many, pick_decoder
@@ -53,6 +53,7 @@ class Item:
     track: int
     title: str
     tags: dict[str, list[str]] | None    # None = leave the file's tags alone
+    disc: int = 1
 
 
 def _kept(cfg: dict, info: FlacInfo) -> dict[str, list[str]]:
@@ -152,7 +153,8 @@ def match_fit(stem: str, t: dict, tracks: list[dict], disc: int = 1) -> float | 
     m = _NUMBERED.search(stem)
     if m:
         d, n, text = int(m.group(1) or disc), int(m.group(2)), m.group(3).strip()
-        if d != disc or t["track"] != n or sum(x["track"] == n for x in tracks) != 1:
+        if d != t.get("disc", disc) or t["track"] != n \
+                or sum(x["track"] == n and x.get("disc", disc) == d for x in tracks) != 1:
             return None
         if not text:
             return 0.6
@@ -253,8 +255,8 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
     groups: dict[tuple, list[Path]] = {}
     for p in files:
         broken = rip is not None or any(infos[q] is None for q in files if q.parent == p.parent)
-        disc = 0 if broken else lead_int(infos[p].tag("DISCNUMBER"), 1)
-        groups.setdefault((p.parent if rip is None else folder, disc), []).append(p)
+        # all discs in a folder are one album, done in one pass (one release, filed together)
+        groups.setdefault((p.parent if rip is None else folder, 0), []).append(p)
     if not groups:
         log.warning("no FLAC files under %s", folder)
     # An album folder with other audio files besides FLAC (say some tracks are .opus) is left
@@ -275,12 +277,10 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
                 out.report += [f"Folder: {key[0]}", "Non-FLAC audio files:"] + [f"  {n}" for n in others]
                 outcomes.append(_finish(cfg, out, dry_run))
     mb = MusicBrainz(cfg)
-    per_folder = {d: sum(1 for k in groups if k[0] == d) for d, _ in groups}
     return outcomes + [_process_album(cfg, mb, g, infos, move=move, dry_run=dry_run, forced_release=forced_release,
                            rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
                            only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
-                           show_art=show_art, prefer_discid=prefer_discid,
-                           ndiscs=None if rip else per_folder[key[0]])
+                           show_art=show_art, prefer_discid=prefer_discid)
             for key, g in groups.items()]
 
 
@@ -323,9 +323,19 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             out.problems.append(why[rip.status])
 
     # 3. order, disc id, identification ---------------------------------------
-    numbers = [lead_int(infos[p].tag("TRACKNUMBER")) for p in files]
-    if all(numbers) and len(set(numbers)) == len(numbers):
-        files = [p for _, p in sorted(zip(numbers, files), key=lambda x: x[0])]
+    disc_of = {p: 1 if rip else lead_int(infos[p].tag("DISCNUMBER"), 1) for p in files}
+    discs_here = sorted(set(disc_of.values()))
+    keys = [(disc_of[p], lead_int(infos[p].tag("TRACKNUMBER"))) for p in files]
+    if all(k[1] for k in keys) and len(set(keys)) == len(keys):
+        files = [p for _, p in sorted(zip(keys, files), key=lambda x: x[0])]
+    else:
+        files = sorted(files, key=lambda p: disc_of[p])          # stable: name order within a disc
+    if not rip:
+        ndiscs = len(discs_here)          # how many discs this folder holds (ranks releases)
+    # identification works from the folder's first disc; the others are matched to the same
+    # release afterwards, disc number by disc number
+    all_files = files
+    files = [p for p in all_files if disc_of[p] == discs_here[0]]
     flacs = [infos[p] for p in files]
     if rip and len(rip.tracks) == len(flacs):       # ISRCs from the rip log, if the files lack them
         for info, t in zip(flacs, rip.tracks):
@@ -373,7 +383,10 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         id_infos = flacs
     ident = identify(mb, cfg, id_infos, discid=discid, toc=toc, forced_release=None if repick else forced_release,
                      source="rip" if from_cd else "files", chooser=chooser, repick=repick,
-                     prefer_discid=prefer_discid, ndiscs=ndiscs)
+                     prefer_discid=prefer_discid, ndiscs=ndiscs,
+                     disc_pos=None if rip else discs_here[0])
+    files = all_files
+    flacs = [infos[p] for p in files]
     say(f"  method: {ident.method}")
     for line in ident.candidates + [f"  note: {n}" for n in ident.notes]:
         say("  " + line)
@@ -398,12 +411,40 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     if album:
         artist, title, year = album.artist, album.title, (album.original_date or album.date)[:4]
         disc, disc_total, various = album.disc, album.disc_total, album.various
-        seen = [v.upper().replace("-", "") for i in flacs for v in dict.fromkeys(i.tags.get("ISRC", []))]
-        repeated = {v for v in seen if seen.count(v) > 1}
+        albums = {discs_here[0]: album}
+        if len(discs_here) > 1:
+            # the folder's other discs must be the release's discs of the same numbers
+            try:
+                rel = mb.release(album.mbid)
+            except (NetworkError, NotFound) as e:
+                out.label = f"{artist} - {title}"
+                out.problems.append(f"MusicBrainz could not be asked for the other discs ({e}) - album left untouched")
+                return _finish(cfg, out, dry_run)
+            others = {d: [infos[p].seconds for p in files if disc_of[p] == d] for d in discs_here[1:]}
+            media, wrong = other_discs(rel, others, cfg["musicbrainz"]["max_track_diff_seconds"])
+            if wrong:
+                out.label = f"{artist} - {title}"
+                for w in wrong:
+                    say(f"  {w}")
+                out.problems.append(f"the discs in this folder do not all fit release {album.mbid}: "
+                                    + "; ".join(wrong) + " - album left untouched")
+                return _finish(cfg, out, dry_run)
+            for d, m in media.items():
+                albums[d] = build_album(rel, m, cfg["musicbrainz"])
+                if album.title != albums[d].title:                  # d = drop comment, kept for all
+                    albums[d] = dataclasses.replace(albums[d], title=album.title)
+            say(f"  discs in this folder: {', '.join(map(str, discs_here))} of {disc_total}, all from this release")
         isrc_notes: list[str] = []
-        items = [Item(p, i, n, album.tracks[n - 1].title,
-                      _album_tags(cfg, album, n, i, discid, repeated, isrc_notes))
-                 for n, (p, i) in enumerate(zip(files, flacs), 1)]
+        items = []
+        for d in discs_here:
+            alb = albums[d]
+            mine = [p for p in files if disc_of[p] == d]
+            seen = [v.upper().replace("-", "") for p in mine for v in dict.fromkeys(infos[p].tags.get("ISRC", []))]
+            repeated = {v for v in seen if seen.count(v) > 1}
+            for n, p in enumerate(mine, 1):
+                items.append(Item(p, infos[p], n, alb.tracks[n - 1].title,
+                                  _album_tags(cfg, alb, n, infos[p], discid if d == discs_here[0] else None,
+                                              repeated, isrc_notes), alb.disc))
         for line in isrc_notes:
             say(f"  {line}")
         out.label = f"{artist} - {title}"
@@ -413,8 +454,9 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         artist, title = f0.tag("ALBUMARTIST", "ALBUM ARTIST", "ARTIST", default=naming["unknown_artist"]), f0.tag("ALBUM")
         year, disc, disc_total, various = f0.tag("DATE")[:4], lead_int(f0.tag("DISCNUMBER"), 1), \
             lead_int(f0.tag("DISCTOTAL", "TOTALDISCS"), 1), False
-        items = [Item(p, i, lead_int(i.tag("TRACKNUMBER"), n), i.tag("TITLE"), None)
+        items = [Item(p, i, lead_int(i.tag("TRACKNUMBER"), n), i.tag("TITLE"), None, disc_of[p])
                  for n, (p, i) in enumerate(zip(files, flacs), 1)]
+        disc_total = max(disc_total, len(discs_here))
         out.label = f"{artist} - {title}"
         out.problems.append("no MusicBrainz match - kept the existing tags"
                             + (" (MusicBrainz unreachable, re-run later)" if ident.offline else ""))
@@ -447,7 +489,9 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                    track=it.track, title=safe_field(plain(it.title)),
                    artist=safe_field(plain(it.info.tag("ARTIST") if it.tags is None
                                            else it.tags.get("ARTIST", [artist])[0])),
-                   **fields)) + ".flac") for it in items]
+                   **{**fields, "disc": it.disc})) + ".flac") for it in items]
+    # one disc of a set on its own gets per-disc names for its logs (dr-disc2.txt...)
+    lone_disc = len(discs_here) == 1 and disc_total > 1
     out.dest = dest_dir
     say(f"\n== Destination ==\n  {dest_dir}")
     for it, tgt in zip(items, targets):
@@ -465,8 +509,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                             "an album), then run again; nothing was changed")
         out.dest = None
         return _finish(cfg, out, dry_run)
-    track_list = [dict(src=it.src.stem, new=t.stem, track=it.track, titles=[it.info.tag("TITLE"), it.title])
-                  for it, t in zip(items, targets)]
+    track_list = [dict(src=it.src.stem, new=t.stem, track=it.track, disc=it.disc,
+                       titles=[it.info.tag("TITLE"), it.title]) for it, t in zip(items, targets)]
     extras = [] if rip else plan_extras(cfg, src_dir, stage_dir or dest_dir, track_list, disc, covers_managed)
     subdirs = [d for d in sorted(src_dir.iterdir()) if stage_dir and d.is_dir()
                and not any(f.suffix.lower() in AUDIO for f in d.rglob("*") if f.is_file())]
@@ -619,7 +663,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         if show_art and view:
             view()
         has_comment = bool(album and album.bare_title and album.title != album.bare_title)
-        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, len(files)), drop=has_comment)
+        counts = {d: sum(1 for p in files if disc_of[p] == d) for d in discs_here}
+        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, counts), drop=has_comment)
         if answer == "d":
             # the same release again, titled without its comment: new table, new question
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
@@ -718,7 +763,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     if cover:
         say(f"  still cover {settle_still(dest_dir, cfg, cover.jpeg)}")
     if dr_rows and cfg["dr"]["write_log"]:
-        write_dr_log(dest_dir / ("dr.txt" if disc_total == 1 else f"dr-disc{disc}.txt"),
+        write_dr_log(dest_dir / (f"dr-disc{disc}.txt" if lone_disc else "dr.txt"),
                      artist, title, album_dr, dr_rows)
 
     # 7. ReplayGain (rsgain scans the whole album folder and writes its own tags) ---
@@ -784,7 +829,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             f.unlink()                        # [files] drop
         if not any(src_dir.iterdir()):
             src_dir.rmdir()
-    out.album_report = dest_dir / (REPORT if disc_total == 1 else f"ripflow-report-disc{disc}.log")
+    out.album_report = dest_dir / (f"ripflow-report-disc{disc}.log" if lone_disc else REPORT)
     return _finish(cfg, out, dry_run)
 
 
@@ -871,7 +916,7 @@ def _plan_lyrics(cfg, items, targets, extras, dest_dir, memory, disc, artist, al
     coming = {t.name.lower() for f, t in extras}
     say("\n== Lyrics ==")
     for it, tgt in zip(items, targets):
-        key = f"{disc or 1}-{it.track}"
+        key = f"{it.disc or 1}-{it.track}"
         files = {suf: dest_dir / (tgt.stem + suf) for suf in lyrics.SYNCED + lyrics.PLAIN}
         exists = {suf for suf, p in files.items() if p.name.lower() in coming or p.exists()}
         tags = it.tags if it.tags is not None else it.info.tags

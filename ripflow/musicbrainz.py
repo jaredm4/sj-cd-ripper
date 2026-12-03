@@ -180,10 +180,22 @@ _EXPLICIT = re.compile(r"\bexplicit\b", re.I)
 
 
 def _pick_medium(rel: dict, ntracks: int, discid: str | None, durations: list[float],
-                 max_diff: float, trust_length: bool) -> tuple[dict | None, float]:
-    """Find the medium of this release that is our disc. Returns (medium, worst track diff)."""
+                 max_diff: float, trust_length: bool, position: int | None = None,
+                 strict: bool = False) -> tuple[dict | None, float]:
+    """Find the medium of this release that is our disc. Returns (medium, worst track diff).
+    position: the files' disc number. strict (the folder holds several discs): only the
+    release's disc with that number can be ours; otherwise it is preferred among fitting ones
+    (a lone disc tagged 1 may well be the release's disc 2)."""
+    media = rel.get("media", [])
+    if position and strict:
+        media = [m for m in media if m.get("position") == position]
+    elif position:
+        at = [m for m in media if m.get("position") == position]
+        found = _pick_medium(dict(rel, media=at), ntracks, discid, durations, max_diff, trust_length) if at else (None, 0.0)
+        if found[0] is not None:
+            return found
     best, best_diff = None, 0.0
-    for m in rel.get("media", []):
+    for m in media:
         tracks = m.get("tracks") or []
         if len(tracks) != ntracks:
             continue
@@ -214,7 +226,8 @@ class Candidate:
 
 def rank(releases: list[dict], *, ntracks: int, discid: str | None, durations: list[float],
          prefs: dict, exact: bool, source: str = "rip", barcode: str = "", asin: str = "",
-         isrcs: list[str] = (), want_clean: bool = False, ndiscs: int | None = None) -> list[Candidate]:
+         isrcs: list[str] = (), want_clean: bool = False, ndiscs: int | None = None,
+         position: int | None = None, strict_position: bool = False) -> list[Candidate]:
     """Rank candidate releases, best first (lowest key). Releases with no medium matching
     these files are left out.
 
@@ -238,7 +251,8 @@ def rank(releases: list[dict], *, ntracks: int, discid: str | None, durations: l
     ranked = []
     for rel in releases:
         medium, worst = _pick_medium(rel, ntracks, discid, durations,
-                                     prefs["max_track_diff_seconds"], trust_length=exact)
+                                     prefs["max_track_diff_seconds"], trust_length=exact,
+                                     position=position, strict=strict_position)
         if medium is None:
             continue
         country = release_country(rel, prefs)
@@ -272,17 +286,51 @@ def _media(rel: dict, medium: dict) -> str:
     return (f"{n}x" if n > 1 else "") + (medium.get("format") or "?")
 
 
-def release_fits(mb, mbid: str, ntracks: int) -> str:
-    """For a release id you typed in: "" if it has a disc with that many tracks, else why not."""
+def release_fits(mb, mbid: str, counts: dict[int, int]) -> str:
+    """For a release id you typed in: "" if it fits the files, else why not. counts: tracks
+    per disc number in the folder. With several discs, each must match the release's disc of
+    that number; a lone disc may match any disc of the release with as many tracks."""
     try:
         rel = mb.release(mbid)
     except NotFound:
         return f"release {mbid} not found on MusicBrainz"
     except NetworkError as e:
         return f"MusicBrainz could not be asked ({e})"
-    if not any(len(m.get("tracks") or []) == ntracks for m in rel.get("media") or []):
-        return f"release {mbid} ({rel.get('title', '?')}) has no disc with {ntracks} tracks"
-    return ""
+    media = rel.get("media") or []
+    sizes = {m.get("position"): len(m.get("tracks") or []) for m in media}
+    if len(counts) == 1:
+        (d, n), = counts.items()
+        if sizes.get(d) == n or n in sizes.values():
+            return ""
+        return f"release {mbid} ({rel.get('title', '?')}) has no disc with {n} tracks"
+    wrong = [f"disc {d}: {n} files here, the release's disc {d} has "
+             + (f"{sizes[d]} tracks" if d in sizes else "no such disc") for d, n in sorted(counts.items())
+             if sizes.get(d) != n]
+    return f"release {mbid} ({rel.get('title', '?')}) does not fit: " + "; ".join(wrong) if wrong else ""
+
+
+def other_discs(rel: dict, discs: dict[int, list[float]], max_diff: float) -> tuple[dict[int, dict], list[str]]:
+    """The release's medium for each of the folder's other discs (number -> track lengths in
+    seconds), or reasons why one doesn't fit: no such disc, another track count, or a track
+    length off by more than max_diff (where MusicBrainz knows it)."""
+    found, problems = {}, []
+    by_pos = {m.get("position"): m for m in rel.get("media") or []}
+    for d, secs in sorted(discs.items()):
+        m = by_pos.get(d)
+        tracks = (m or {}).get("tracks") or []
+        if m is None:
+            problems.append(f"disc {d}: the release has no disc {d}")
+        elif len(tracks) != len(secs):
+            problems.append(f"disc {d}: {len(secs)} files here, the release's disc {d} has {len(tracks)} tracks")
+        else:
+            off = [n for n, (t, s) in enumerate(zip(tracks, secs), 1)
+                   if t.get("length") and abs(t["length"] / 1000 - s) > max_diff]
+            if off:
+                problems.append(f"disc {d}: track length(s) differ from the release's disc {d} "
+                                f"(track {', '.join(map(str, off[:5]))})")
+            else:
+                found[d] = m
+    return found, problems
 
 
 def tier_size(ranked: list[Candidate]) -> int:
@@ -413,7 +461,7 @@ def build_album(rel: dict, medium: dict, prefs: dict | None = None) -> Album:
 def identify(mb: MusicBrainz, cfg: dict, infos: list[FlacInfo], *, discid: str | None,
              toc: Toc | None, forced_release: str | None = None, source: str = "rip",
              chooser=None, repick: bool = False, prefer_discid: bool = False,
-             ndiscs: int | None = None) -> Identification:
+             ndiscs: int | None = None, disc_pos: int | None = None) -> Identification:
     """Find the release. source="rip": the disc ID decides, text search is only a fallback.
     source="files": disc ID / TOC hits and a text search on the existing tags are pooled, so a
     Digital Media release can win over the CD pressing the track lengths happen to match.
@@ -451,7 +499,8 @@ def identify(mb: MusicBrainz, cfg: dict, infos: list[FlacInfo], *, discid: str |
     isrcs = [i.tag("ISRC").upper().replace("-", "") for i in infos]
     ranker = lambda rels, exact, did: rank(
         rels, ntracks=ntracks, discid=did, durations=durations, prefs=prefs, exact=exact, source=source,
-        barcode=barcode, asin=asin, isrcs=isrcs, want_clean=want_clean, ndiscs=ndiscs)
+        barcode=barcode, asin=asin, isrcs=isrcs, want_clean=want_clean, ndiscs=ndiscs,
+        position=disc_pos, strict_position=bool(ndiscs and ndiscs > 1))
 
     def resolve(mbid: str):
         """A release the user typed in: it only has to have a disc with the right track count."""

@@ -252,6 +252,19 @@ the audio format - "24-bit 48kHz", "24bit/96kHz", "16-Bit, 44.1 kHz", "24/96", "
 "MQA" - are left out too (`title_comment_skip_formats = false` keeps them). Turn it off with
 `title_comment = false`.
 
+## Albums with several discs
+
+All the discs in one album folder are one album, done in one pass: one release, one before/after
+table, filed together. The release is identified from the lowest disc in the folder, and its
+disc is the one with the same disc number (DISCNUMBER); every other disc in the folder must then
+match the release's disc of its number - same number of tracks, and track lengths within
+`max_track_diff_seconds` where MusicBrainz knows them. If one doesn't (a track missing from a
+disc, say), the whole album is left untouched and the report says which disc and why. A release
+pasted at the prompt is checked the same way. Dynamic range is measured over the whole set
+(`dr.txt`), and rsgain treats the set as one album. Discs kept in their own subfolders
+(`CD1/`, `CD2/`) are processed one subfolder at a time, each matched to the release's disc of its
+number.
+
 ## Other files in the album folder
 
 `process` brings along every other file in the album folder, and subfolders without audio
