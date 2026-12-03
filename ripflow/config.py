@@ -117,6 +117,12 @@ DEFAULTS: dict = {
         # cover.webp, cover-static.*, dr.txt, discid.txt, old reports) are made fresh instead;
         # ripflow.json's contents and an animated cover.webp within the size limit are kept.
         "extras": ["*"],
+        # Files that are NOT brought along, though extras matches them - for files that would no
+        # longer describe the album, like the album.nfo Jellyfin writes (it makes a new one).
+        # Copying: they stay in the source folder. MOVING (--move, or an album processed in its
+        # own folder): THEY ARE DELETED from the source folder, permanently - no recycle bin.
+        # Names or wildcards, matched in the album folder itself, any case.
+        "drop": ["album.nfo"],
     },
     "dr": {"enabled": True, "write_tags": True, "write_log": True},     # dynamic range (DR14)
     "rsgain": {"enabled": True, "args": ["easy", "--output", "{album}"]},

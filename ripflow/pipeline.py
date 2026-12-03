@@ -162,6 +162,15 @@ def match_fit(stem: str, t: dict, tracks: list[dict], disc: int = 1) -> float | 
     return fit if fit >= 0.9 else None
 
 
+def dropped_files(cfg: dict, folder: Path) -> list[Path]:
+    """Files in the album folder that [files] drop names: never brought along; deleted when moving."""
+    pats = [p.lower() for p in cfg["files"].get("drop") or []]
+    if not pats or not folder.is_dir():
+        return []
+    return sorted(f for f in folder.iterdir()
+                  if f.is_file() and any(fnmatch.fnmatchcase(f.name.lower(), p) for p in pats))
+
+
 def plan_extras(cfg: dict, src_dir: Path, dest_dir: Path, tracks: list[dict], disc: int = 1,
                 covers_managed: bool = True) -> list[tuple[Path, Path]]:
     """(source, destination) for the extra files to bring along. A file named exactly like a
@@ -172,7 +181,8 @@ def plan_extras(cfg: dict, src_dir: Path, dest_dir: Path, tracks: list[dict], di
     still = cfg["cover"]["animated_still_name"]
     # (cover.webp is looked at below: a still one is parked, an animated one handled elsewhere)
     skip = [g.lower() for g in GENERATED + ([c for c in GENERATED_COVERS if c != "cover.webp"] + [still]
-                                            if covers_managed else [])]
+                                            if covers_managed else [])] \
+        + [p.lower() for p in cfg["files"].get("drop") or []]
     # .txt files come along only as a track's plain lyrics (named after it): see below
     files = [f for f in sorted(src_dir.iterdir(), key=lambda p: natural_key(p.name))
              if f.is_file() and f.suffix.lower() not in AUDIO
@@ -769,8 +779,11 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     if stage_dir:
         _settle_stage(cfg, out, src_dir, stage_dir, final_dir, moving, covers_managed, dropped_plain, say)
         dest_dir = final_dir
-    elif move and not _same(src_dir, dest_dir) and src_dir.is_dir() and not any(src_dir.iterdir()):
-        src_dir.rmdir()
+    elif move and not _same(src_dir, dest_dir) and src_dir.is_dir():
+        for f in dropped_files(cfg, src_dir):
+            f.unlink()                        # [files] drop
+        if not any(src_dir.iterdir()):
+            src_dir.rmdir()
     out.album_report = dest_dir / (REPORT if disc_total == 1 else f"ripflow-report-disc{disc}.log")
     return _finish(cfg, out, dry_run)
 
@@ -793,12 +806,13 @@ def _settle_stage(cfg, out, src_dir: Path, stage_dir: Path, final_dir: Path, mov
         kinds = [g.lower() for g in GENERATED + ((GENERATED_COVERS + [still]) if covers_managed else [])]
         stills = {"cover.jpg", still, "cover orig.jpg"}
         made = {q.name.lower() for q in stage_dir.iterdir()}
+        drop = set(dropped_files(cfg, src_dir))
         for f in list(src_dir.iterdir()):
             n = f.name.lower()
             if not f.is_file():
                 continue
-            if f in dropped_plain:
-                f.unlink()
+            if f in dropped_plain or f in drop:
+                f.unlink()                    # [files] drop, or plain lyrics now hidden
             elif any(fnmatch.fnmatchcase(n, g) for g in kinds):
                 if n in made or (n in stills and stills & made):
                     f.unlink()
@@ -946,6 +960,9 @@ def _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, co
             rows.append((f"file #{n}", it.src.name, tgt.name))
     for f, t in extras:
         rows.append(("extra file", f.name, t.name if t.name != f.name else "brought along"))
+    for f in dropped_files(cfg, src_dir):
+        rows.append(("dropped file", f.name, "DELETED ([files] drop)" if move or _same(src_dir, dest_dir)
+                     else "left behind ([files] drop)"))
     if not _same(src_dir, dest_dir):
         for f in sorted(src_dir.glob("*.log"), key=lambda f: natural_key(f.name)):
             if f.name.lower() == "rip.log" or fnmatch.fnmatchcase(f.name.lower(), "rip-disc*.log"):
@@ -982,6 +999,8 @@ def _nothing_to_change(rows, same_embed: bool, cover) -> bool:
     def unchanged(what: str, before: str, after: str) -> bool:
         if what in ("folder", "rip log"):
             return True
+        if what == "dropped file":
+            return not after.startswith("DELETED")
         if what == "extra file":
             return after == "brought along"
         if what == "cover image":

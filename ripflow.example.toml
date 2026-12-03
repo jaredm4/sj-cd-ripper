@@ -84,6 +84,13 @@ library = 'D:\Music'             # finished albums land here: <library>/<artist>
 # after a track (its .lrc lyrics) is renamed with the track; lyrics that fit no track stay behind.
 # Files ripflow makes itself (cover.jpg, cover-static.*, dr.txt, discid.txt...) are made fresh.
 # extras = ["*"]
+#
+# !!! drop: files NOT brought along, even though extras matches them. When MOVING (--move, or an
+# !!! album processed in its own folder) they are DELETED from the source folder - permanently,
+# !!! not to the recycle bin, and there is no undo. When copying they are just left behind.
+# !!! Default: Jellyfin's album.nfo, which would no longer describe a changed album (Jellyfin
+# !!! writes a new one). Names or wildcards, matched in the album folder itself, any case.
+# drop = ["album.nfo"]
 
 [dr]
 # enabled = true                   # measure dynamic range (needs numpy)

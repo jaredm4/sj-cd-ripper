@@ -268,6 +268,12 @@ the rip logs of an earlier `watch` / `rip` come along too. With `--no-cover` the
 along as they are. `.cue` files are copied as they are, so the track names inside them refer to
 the old file names.
 
+**Files that are not brought along: `[files] drop`** (default `album.nfo`, which Jellyfin writes
+and would no longer describe a changed album). When copying, they are just left in the source.
+**When moving (`--move`, or an album processed in its own folder) they are deleted from the
+source folder, permanently** - not to the recycle bin. The `--ask` table lists them as "dropped
+file ... DELETED" before you confirm. Set `drop = []` to keep everything.
+
 **How an album is filed.** The new album is built in a temporary folder next to its destination
 (`.ripflow-tmp-<album>`) and renamed to its final name last, which also fixes a change of
 capitals that Windows would otherwise ignore. Copying (the default) leaves the source as it was.
