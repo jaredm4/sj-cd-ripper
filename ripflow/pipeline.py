@@ -23,7 +23,7 @@ from .cover import (apple_album_id, find_cover, is_animated, migrate_legacy_name
 from .dr import measure_album, write_log as write_dr_log
 from .discid import Toc, toc_from_param, toc_from_samples
 from .flacfile import FlacError, FlacInfo, read_info, read_picture, write_tags
-from .musicbrainz import Album, MusicBrainz, build_album, identify, other_discs, release_fits
+from .musicbrainz import Album, MusicBrainz, build_album, identify, other_discs, release_fits, track_numbers
 from .ripper import RipResult
 from .util import AUDIO, NetworkError, NotFound, ascii_punctuation, similar, lead_int, natural_key, safe_component, safe_field
 from .verify import check_many, pick_decoder
@@ -421,7 +421,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                 out.problems.append(f"MusicBrainz could not be asked for the other discs ({e}) - album left untouched")
                 return _finish(cfg, out, dry_run)
             others = {d: [infos[p].seconds for p in files if disc_of[p] == d] for d in discs_here[1:]}
-            media, wrong = other_discs(rel, others, cfg["musicbrainz"]["max_track_diff_seconds"])
+            nums = {d: track_numbers([infos[p] for p in files if disc_of[p] == d]) for d in discs_here[1:]}
+            media, wrong = other_discs(rel, others, cfg["musicbrainz"]["max_track_diff_seconds"], nums)
             if wrong:
                 out.label = f"{artist} - {title}"
                 for w in wrong:
@@ -441,7 +442,17 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             mine = [p for p in files if disc_of[p] == d]
             seen = [v.upper().replace("-", "") for p in mine for v in dict.fromkeys(infos[p].tags.get("ISRC", []))]
             repeated = {v for v in seen if seen.count(v) > 1}
-            for n, p in enumerate(mine, 1):
+            numbering = list(range(1, len(mine) + 1))
+            if len(mine) < len(alb.tracks):
+                # tracks missing: each file is the release track of its own TRACKNUMBER (checked
+                # against the lengths when the release was matched); the gap is reported, not filled
+                numbering = track_numbers([infos[p] for p in mine]) or numbering
+                gap = [k for k in range(1, len(alb.tracks) + 1) if k not in numbering]
+                note = (f"disc {alb.disc}: track{'s' if len(gap) > 1 else ''} {', '.join(map(str, gap))} "
+                        f"of {len(alb.tracks)} missing - the others were matched by track number")
+                say(f"  {note}")
+                out.problems.append(note)
+            for n, p in zip(numbering, mine):
                 items.append(Item(p, infos[p], n, alb.tracks[n - 1].title,
                                   _album_tags(cfg, alb, n, infos[p], discid if d == discs_here[0] else None,
                                               repeated, isrc_notes), alb.disc))
@@ -664,7 +675,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             view()
         has_comment = bool(album and album.bare_title and album.title != album.bare_title)
         counts = {d: sum(1 for p in files if disc_of[p] == d) for d in discs_here}
-        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, counts), drop=has_comment)
+        nums = {d: track_numbers([infos[p] for p in files if disc_of[p] == d]) for d in discs_here}
+        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, counts, nums), drop=has_comment)
         if answer == "d":
             # the same release again, titled without its comment: new table, new question
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,

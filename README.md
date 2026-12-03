@@ -258,12 +258,28 @@ All the discs in one album folder are one album, done in one pass: one release, 
 table, filed together. The release is identified from the lowest disc in the folder, and its
 disc is the one with the same disc number (DISCNUMBER); every other disc in the folder must then
 match the release's disc of its number - same number of tracks, and track lengths within
-`max_track_diff_seconds` where MusicBrainz knows them. If one doesn't (a track missing from a
-disc, say), the whole album is left untouched and the report says which disc and why. A release
-pasted at the prompt is checked the same way. Dynamic range is measured over the whole set
+`max_track_diff_seconds` where MusicBrainz knows them. If one doesn't, the whole album is left
+untouched and the report says which disc and why. A release pasted at the prompt is checked the
+same way. Dynamic range is measured over the whole set
 (`dr.txt`), and rsgain treats the set as one album. Discs kept in their own subfolders
 (`CD1/`, `CD2/`) are processed one subfolder at a time, each matched to the release's disc of its
 number.
+
+## Discs with tracks missing
+
+A disc can have fewer files than the release has tracks - a download where one track was pulled
+(licensing), say, or a lost file. ripflow accepts that only for a release you named: the one in
+the files' `MUSICBRAINZ_ALBUMID` tag, one given with `--release`, or one pasted at the prompt -
+never for a release found by search or disc ID, where a short disc fits too many things. Then:
+
+- every file needs its own TRACKNUMBER, none repeated, each a track on that disc of the release;
+- the lengths prove the numbering: MusicBrainz must know the length of at least half the files'
+  tracks, and each must be within `max_track_diff_seconds`;
+- each file gets the tags and name of its own track (track 8 stays 08, TRACKTOTAL stays the
+  release's count), and the gap is not filled: the report says `disc 2: track 7 of 15 missing`.
+
+Files without track numbers, or whose numbers disagree with the lengths, leave the album
+untouched as before.
 
 ## Other files in the album folder
 
