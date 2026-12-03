@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import time
 import re
 import shutil
 import subprocess
@@ -169,11 +170,13 @@ def plan_extras(cfg: dict, src_dir: Path, dest_dir: Path, tracks: list[dict], di
     the covers this run (not with --no-cover)."""
     patterns = [p.lower() for p in cfg["files"]["extras"]]
     still = cfg["cover"]["animated_still_name"]
-    skip = [g.lower() for g in GENERATED + ((GENERATED_COVERS + [still, Path(still).stem + ".webp"])
+    # (cover.webp is looked at below: a still one is parked, an animated one handled elsewhere)
+    skip = [g.lower() for g in GENERATED + ([c for c in GENERATED_COVERS if c != "cover.webp"] + [still]
                                             if covers_managed else [])]
     # .txt files come along only as a track's plain lyrics (named after it): see below
     files = [f for f in sorted(src_dir.iterdir(), key=lambda p: natural_key(p.name))
-             if f.is_file() and not any(fnmatch.fnmatchcase(f.name.lower(), g) for g in skip)
+             if f.is_file() and f.suffix.lower() not in AUDIO
+             and not any(fnmatch.fnmatchcase(f.name.lower(), g) for g in skip)
              and (any(fnmatch.fnmatchcase(f.name.lower(), p) for p in patterns) or f.suffix.lower() == ".txt")]
     exact = lambda f: next((t for t in tracks if t["src"].lower() == f.stem.lower()), None)
     chosen = {f: exact(f) for f in files}
@@ -195,9 +198,15 @@ def plan_extras(cfg: dict, src_dir: Path, dest_dir: Path, tracks: list[dict], di
     plan = []
     for f in files:
         t = chosen[f]
+        if t is None and f.suffix.lower() in (".lrc", ".elrc"):
+            continue                          # lyrics that fit no track: left in the source folder
         if t is None and f.suffix.lower() == ".txt" and not any(fnmatch.fnmatchcase(f.name.lower(), p) for p in patterns):
             continue                          # a text file that is not a track's lyrics
         target = dest_dir / ((t["new"] + f.suffix) if t else f.name)
+        if covers_managed and f.name.lower() == "cover.webp":
+            if is_animated(f):
+                continue                      # handled with the animated cover (kept or made anew)
+            target = dest_dir / (Path(still).stem + ".webp")     # a still cover.webp is parked
         if not _same(f, target):
             plan.append((f, target))
     return plan
@@ -434,9 +443,25 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     for it, tgt in zip(items, targets):
         say(f"  {it.src.name}  ->  {tgt.name}")
     covers_managed = cfg["cover"]["enabled"] and not no_cover
+    # Staging: the album is built in a temporary folder next to its destination and renamed into
+    # place last (the final name also fixes letter case). Not for rips, not when the destination
+    # folder already exists as another folder (disc 2 joining disc 1), and not when the source
+    # folder also holds another disc's tracks.
+    other_audio = any(p.is_file() and p.suffix.lower() in AUDIO and p not in files for p in src_dir.iterdir())
+    stage_dir = dest_dir.parent / f".ripflow-tmp-{dest_dir.name}" \
+        if not rip and not other_audio and (not dest_dir.exists() or _same(src_dir, dest_dir)) else None
+    if stage_dir and stage_dir.exists():
+        out.problems.append(f"{stage_dir} is left from an interrupted run - sort it out (it holds part of "
+                            "an album), then run again; nothing was changed")
+        out.dest = None
+        return _finish(cfg, out, dry_run)
     track_list = [dict(src=it.src.stem, new=t.stem, track=it.track, titles=[it.info.tag("TITLE"), it.title])
                   for it, t in zip(items, targets)]
-    extras = [] if rip else plan_extras(cfg, src_dir, dest_dir, track_list, disc, covers_managed)
+    extras = [] if rip else plan_extras(cfg, src_dir, stage_dir or dest_dir, track_list, disc, covers_managed)
+    subdirs = [d for d in sorted(src_dir.iterdir()) if stage_dir and d.is_dir()
+               and not any(f.suffix.lower() in AUDIO for f in d.rglob("*") if f.is_file())]
+    for d in subdirs:
+        say(f"  folder: {d.name}")
     for f, t in extras:
         say(f"  extra: {f.name}" + (f"  ->  {t.name}" if t.name != f.name else ""))
 
@@ -545,9 +570,11 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             animated = make_animated()
 
     # lyrics from LRCLIB, looked up now, written in step 6 ----------------------
-    lyric_plan = _plan_lyrics(cfg, items, targets, extras, dest_dir, memory, disc, artist, title, say) \
+    lyric_plan = _plan_lyrics(cfg, items, targets, extras, stage_dir or dest_dir, memory, disc, artist, title, say) \
         if cfg["lyrics"]["enabled"] and not (unknown and not have_tags) else None
+    dropped_plain = []
     if lyric_plan:
+        dropped_plain = [f for f, t in extras if t in lyric_plan.drop]
         extras[:] = [(f, t) for f, t in extras if t not in lyric_plan.drop]   # plain .txt now hidden
         if lyric_plan.memory:
             learned["lyrics"] = lyric_plan.memory
@@ -638,10 +665,20 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             out.problems.append(f"dynamic range measurement failed: {e!r}")
 
     # 6. file + tag ------------------------------------------------------------
-    dest_dir.mkdir(parents=True, exist_ok=True)
     # Within the album's own folder a new name is a rename; copying would leave the old file beside it.
-    relocate = shutil.move if move or _same(src_dir, dest_dir) else shutil.copy2
+    moving = move or _same(src_dir, dest_dir)
+    relocate = shutil.move if moving else shutil.copy2
+    final_dir = dest_dir
+    if stage_dir:
+        stage_dir.mkdir(parents=True)
+        dest_dir = stage_dir                  # everything below is written here, renamed at the end
+        targets = [stage_dir / t.name for t in targets]
+        for d in subdirs:
+            (shutil.move if moving else shutil.copytree)(str(d), str(stage_dir / d.name))
+    dest_dir.mkdir(parents=True, exist_ok=True)
     for f, t in extras:
+        if not f.exists():
+            continue                          # renamed during this run (a parked cover); see below
         if t.exists():
             say(f"  extra not copied, {t.name} already exists in the destination")
             continue
@@ -729,10 +766,73 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     if move and not _same(src_dir, dest_dir):
         for old in src_dir.glob("ripflow-report*.log"):  # it describes the files as they were
             old.unlink()
-    if move and not _same(src_dir, dest_dir) and src_dir.is_dir() and not any(src_dir.iterdir()):
+    if stage_dir:
+        _settle_stage(cfg, out, src_dir, stage_dir, final_dir, moving, covers_managed, dropped_plain, say)
+        dest_dir = final_dir
+    elif move and not _same(src_dir, dest_dir) and src_dir.is_dir() and not any(src_dir.iterdir()):
         src_dir.rmdir()
     out.album_report = dest_dir / (REPORT if disc_total == 1 else f"ripflow-report-disc{disc}.log")
     return _finish(cfg, out, dry_run)
+
+
+LEFTOVERS = " (ripflow leftovers)"
+
+
+def _settle_stage(cfg, out, src_dir: Path, stage_dir: Path, final_dir: Path, moving: bool, covers_managed: bool,
+                  dropped_plain: list, say) -> None:
+    """End of a staged run. Moving: what is left in the source folder is either remade in the new
+    folder (covers, dr.txt, old reports... - deleted) or something ripflow did not take (lyrics
+    that fit no track): then the source folder is renamed "<name> (ripflow leftovers)" for you
+    to look at; otherwise it is removed. Then the new folder takes its final name."""
+    if moving and src_dir.is_dir():
+        # A file of the kind ripflow writes is deleted only when the new folder has its
+        # replacement; otherwise (your own cover-static.webp, a cover.webp with --ignore-local-art
+        # and nothing new...) it comes along. The still covers count as one: a new cover.jpg
+        # replaces an old cover-static.jpg and the other way round.
+        still = cfg["cover"]["animated_still_name"].lower()
+        kinds = [g.lower() for g in GENERATED + ((GENERATED_COVERS + [still]) if covers_managed else [])]
+        stills = {"cover.jpg", still, "cover orig.jpg"}
+        made = {q.name.lower() for q in stage_dir.iterdir()}
+        for f in list(src_dir.iterdir()):
+            n = f.name.lower()
+            if not f.is_file():
+                continue
+            if f in dropped_plain:
+                f.unlink()
+            elif any(fnmatch.fnmatchcase(n, g) for g in kinds):
+                if n in made or (n in stills and stills & made):
+                    f.unlink()
+                else:
+                    shutil.move(str(f), str(stage_dir / f.name))
+            elif f.suffix.lower() not in AUDIO | {".lrc", ".elrc"} and n not in made:
+                # anything else still here comes along too (e.g. renamed during this run, like a
+                # still cover.webp parked as cover-static.webp); only audio and lyrics that fit
+                # no track are left behind
+                shutil.move(str(f), str(stage_dir / f.name))
+        left = sorted(p.name for p in src_dir.iterdir())
+        if left:
+            spare = src_dir.with_name(src_dir.name + LEFTOVERS)
+            n = 2
+            while spare.exists():
+                spare = src_dir.with_name(f"{src_dir.name}{LEFTOVERS[:-1]} {n})")
+                n += 1
+            src_dir.rename(spare)
+            out.problems.append(f"files ripflow did not take are in {spare.name}: {', '.join(left[:5])}"
+                                + (" ..." if len(left) > 5 else ""))
+            say(f"  left in {spare}: {', '.join(left)}")
+        else:
+            src_dir.rmdir()
+    for attempt in range(5):                  # Windows: a folder still open somewhere can't be renamed
+        try:
+            stage_dir.rename(final_dir)
+            return
+        except OSError as e:
+            if attempt == 4:
+                out.problems.append(f"could not rename {stage_dir.name} to {final_dir.name} ({e}) - "
+                                    f"the finished album is in {stage_dir}")
+                say(f"  the finished album is in {stage_dir}")
+                return
+            time.sleep(1 + attempt)
 
 
 @dataclass

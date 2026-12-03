@@ -80,10 +80,10 @@ library = 'D:\Music'             # finished albums land here: <library>/<artist>
 # keep = ["ALBUM DYNAMIC RANGE", "DYNAMIC RANGE", "ISRC", "LYRICS", "UNSYNCEDLYRICS", "MUSICBRAINZ_DISCID", "UPC"]
 
 [files]
-# Other files `process` brings along from the source folder; one named after a track (e.g. its
-# .lrc lyrics) is renamed with the track. Files ripflow makes itself (cover.jpg, cover.webp,
-# cover-static.*, dr.txt, rip.log, discid.txt, ripflow.json) are never brought along.
-# extras = ["*.jpg", "*.png", "*.cue", "*.nfo", "*.pdf", "*.lrc", "*.webp"]
+# Other files `process` brings along from the source folder (default: all of them). One named
+# after a track (its .lrc lyrics) is renamed with the track; lyrics that fit no track stay behind.
+# Files ripflow makes itself (cover.jpg, cover-static.*, dr.txt, discid.txt...) are made fresh.
+# extras = ["*"]
 
 [dr]
 # enabled = true                   # measure dynamic range (needs numpy)

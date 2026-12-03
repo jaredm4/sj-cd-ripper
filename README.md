@@ -254,20 +254,30 @@ the audio format - "24-bit 48kHz", "24bit/96kHz", "16-Bit, 44.1 kHz", "24/96", "
 
 ## Other files in the album folder
 
-`process` also brings along the album's other files from the source folder (`[files] extras`,
-by default `*.jpg *.png *.cue *.nfo *.pdf *.lrc *.webp`). A file named after a track, such as
-its `.lrc` lyrics, is renamed along with the track so players still find it. A lyric file whose
+`process` brings along every other file in the album folder, and subfolders without audio
+(such as `Scans/`) - `[files] extras`, default `*`. A file named after a track, such as its
+`.lrc` lyrics, is renamed along with the track so players still find it. A lyric file whose
 name no longer matches its track (say the tracks were converted and renamed by another tool) is
 matched by the track number in its name, if its title also resembles that track's, or else by
 a near-identical title; this is decided per file, so lyric files that still match keep their
-match. A lyric file that fits no track keeps its name. Files ripflow makes
-itself are never brought along, since they would describe the old files: `cover.jpg`,
-`cover.webp`, `cover-static.*`, `dr.txt`, `rip.log`, `discid.txt` and `ripflow.json` (with
-`--no-cover`, ripflow makes no cover, so the cover files do come along). A name that already
-exists in the library folder is not overwritten. The rip logs of an earlier `watch` / `rip`
-(`rip.log`, `rip-disc2.log`...) come along too, copied or moved like the tracks, and an
-existing animated `cover.webp` is brought along rather than made again. `.cue` files are copied as they are, so the
-track names inside them refer to the old file names.
+match. A lyric file that fits no track stays behind (see below). Files ripflow makes itself are
+made fresh rather than brought along: `cover.jpg` / `cover-static.jpg`, `dr.txt`, the report and
+`discid.txt`. `ripflow.json`'s contents carry over, an animated `cover.webp` within the size limit
+is kept rather than fetched again, a still `cover.webp` comes along as `cover-static.webp`, and
+the rip logs of an earlier `watch` / `rip` come along too. With `--no-cover` the cover files come
+along as they are. `.cue` files are copied as they are, so the track names inside them refer to
+the old file names.
+
+**How an album is filed.** The new album is built in a temporary folder next to its destination
+(`.ripflow-tmp-<album>`) and renamed to its final name last, which also fixes a change of
+capitals that Windows would otherwise ignore. Copying (the default) leaves the source as it was.
+Moving (`--move`, or an album processed in its own folder) moves the files in; afterwards the
+old folder is removed if nothing is left in it. If something is - lyrics that fit no track, say -
+it is renamed `<album> (ripflow leftovers)` for you to look at, and the report says so. A
+`.ripflow-tmp-` folder left by an interrupted run stops the next run on that album until you
+have sorted it out. Rips by `watch`, an album whose destination folder already exists (disc 2
+joining disc 1), and a folder that also holds another disc's tracks are filed track by track as
+before, without the temporary folder; there a file name that already exists is not overwritten.
 
 ## Tags
 
