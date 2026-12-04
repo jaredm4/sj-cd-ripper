@@ -305,6 +305,15 @@ def _deezer(cfg, ua, artist, album, various, ntracks, notes, edition_note=""):
     return [h[1] for h in _best(hits)][:2]
 
 
+def local_still_files(cfg: dict, dirs) -> list[Path]:
+    """The image files in these folders that count as a local cover: cover / folder / front /
+    the still name (cover-static) / legacy names, as .jpg .jpeg .png .webp."""
+    stems = ("cover", "folder", "front", Path(cfg["cover"]["animated_still_name"]).stem.lower(), *LEGACY_STILL_STEMS)
+    return [f for d in dict.fromkeys(Path(d).resolve() for d in dirs if Path(d).is_dir())
+            for f in sorted(Path(d).glob("*"))
+            if f.is_file() and f.stem.lower() in stems and f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")]
+
+
 def find_cover(cfg: dict, *, artist: str, album: str, various: bool = False, ntracks: int = 0,
                mbid: str = "", group_id: str = "", local_dirs: list[Path] = (),
                embedded_from: Path | None = None, only_local: bool = False,
@@ -355,12 +364,8 @@ def find_cover(cfg: dict, *, artist: str, album: str, various: bool = False, ntr
         for name in names:
             try:
                 if name == "local":
-                    for d in dict.fromkeys(Path(d).resolve() for d in local_dirs):
-                        for f in sorted(Path(d).glob("*")):
-                            if f.stem.lower() in ("cover", "folder", "front", Path(c["animated_still_name"]).stem.lower(),
-                                                  *LEGACY_STILL_STEMS) and \
-                                    f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
-                                yield f"local file {f.name}", f.read_bytes(), f.stat().st_mtime
+                    for f in local_still_files(cfg, local_dirs):
+                        yield f"local file {f.name}", f.read_bytes(), f.stat().st_mtime
                     art = read_picture(embedded_from) if embedded_from and not only_local else None
                     if art:
                         yield f"embedded in {Path(embedded_from).name}", art, None

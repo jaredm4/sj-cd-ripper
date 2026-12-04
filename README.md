@@ -182,6 +182,13 @@ the animated cover, and the dynamic range and ReplayGain that are measured after
 - `d` - drop the comment from the album title: the same release, titled without the comment
   ripflow added ("Chronicle (Silver Disc Face, Made In Japan)" -> "Chronicle"), and you get a
   new table. Offered only when the title has such a comment.
+- `l` - use the album's own cover file: when the cover found (online, or embedded in a track) is
+  worse than the cover/folder/front/cover-static image in the folder. The same release again,
+  with the cover taken from that file only, as with `--only-local-art` (the newest such file
+  wins); it becomes the still cover and the 600x600 art embedded in every track, and you get a
+  new table to check (`v` shows it). The choice holds for `d`, `n` or a pasted release after it.
+  No new animated cover is looked for; an existing one is kept. Offered only when the folder has
+  such a file and it isn't already the chosen cover.
 - `s` - skip the album; nothing is changed. If every album was skipped, the exit code is 3.
 - a release id or a MusicBrainz release link, pasted - use that release instead, without searching
   for others (it must have a disc with as many tracks as the files); you get a new table

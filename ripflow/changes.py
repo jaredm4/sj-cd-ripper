@@ -95,14 +95,17 @@ def render(rows: list[tuple[str, str, str]], width: int | None = None) -> str:
 _MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 
-def ask(view=None, check=None, drop: bool = False) -> str:
+def ask(view=None, check=None, drop: bool = False, local: bool = False) -> str:
     """y, n, s, or a MusicBrainz release id ("id:<mbid>") pasted as an id or a link. Anything
     else (or just Enter) asks again; case does not matter. With `view` (a function), v calls it
     - shows the cover art before/after - and asks again. With `check`, a pasted release is
     first passed to it: it returns an error to show (then the question comes again) or "" (ok).
-    With `drop` (the album title carries a comment), d is offered too: drop that comment."""
+    With `drop` (the album title carries a comment), d is offered too: drop that comment.
+    With `local` (the cover found is not the album's own image file, and it has one), l is
+    offered: use the local cover file instead."""
     prompt = ("Apply these changes? y = yes, n = no (pick another release)"
-              + (", d = drop comment title" if drop else "") + ", s = skip album"
+              + (", d = drop comment title" if drop else "")
+              + (", l = use the local cover file" if local else "") + ", s = skip album"
               + (", v = view cover art" if view else "") + ", or paste a release id/link: ")
     while True:
         try:
@@ -120,6 +123,8 @@ def ask(view=None, check=None, drop: bool = False) -> str:
             return "s"
         if drop and answer in ("d", "drop"):
             return "d"
+        if local and answer in ("l", "local"):
+            return "l"
         m = _MBID.search(answer)
         if m:
             mbid = m.group(0).lower()
@@ -128,7 +133,7 @@ def ask(view=None, check=None, drop: bool = False) -> str:
                 return "id:" + mbid
             print(f"  {problem}")
             continue
-        print("  please answer y, n" + (", d" if drop else "") + " or s"
+        print("  please answer y, n" + (", d" if drop else "") + (", l" if local else "") + " or s"
               + (", or v to view the cover art" if view else "")
               + ", or paste a release id/link")
 

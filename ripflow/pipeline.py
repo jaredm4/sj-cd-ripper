@@ -18,7 +18,7 @@ from pathlib import Path
 from . import albumstate, changes, disclog, lyrics
 from .config import attention, log
 from .animated import Unavailable as AnimatedUnavailable, animated_cover
-from .cover import (apple_album_id, find_cover, is_animated, migrate_legacy_names, oversized_animation,
+from .cover import (apple_album_id, find_cover, is_animated, local_still_files, migrate_legacy_names, oversized_animation,
                     park_static_webp, settle_still, write_replacing)
 from .dr import measure_album, write_log as write_dr_log
 from .discid import Toc, toc_from_param, toc_from_samples
@@ -678,7 +678,21 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         has_comment = bool(album and album.bare_title and album.title != album.bare_title)
         counts = {d: sum(1 for p in files if disc_of[p] == d) for d in discs_here}
         nums = {d: track_numbers([infos[p] for p in files if disc_of[p] == d]) for d in discs_here}
-        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, counts, nums), drop=has_comment)
+        # l: the cover found online (or embedded) looks wrong and the album's own image file is fine
+        local_offer = bool(art_shown and not only_local_art and cover is not None
+                           and not cover.source.startswith("local file")
+                           and any(not is_animated(f) for f in local_still_files(cfg, [dest_dir, src_dir])))
+        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, counts, nums), drop=has_comment,
+                             local=local_offer)
+        if answer == "l":
+            # the same release again, cover from the local file only (as --only-local-art):
+            # new table, new question
+            return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run,
+                                  forced_release=album.mbid if album else forced_release,
+                                  rip=rip, no_cover=no_cover, ignore_local_art=False,
+                                  only_local_art=True, chooser=chooser, confirm=confirm, always_ask=always_ask,
+                                  show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
+                                  drop_comment=drop_comment)
         if answer == "d":
             # the same release again, titled without its comment: new table, new question
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
