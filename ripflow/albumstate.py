@@ -41,7 +41,14 @@ def save(folder: Path, data: dict) -> None:
         return
     tmp = path.with_name(FILE + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()                      # don't leave the .tmp behind
+        except OSError:
+            pass
+        raise
 
 
 def update(folder: Path, **sections: dict | None) -> dict:

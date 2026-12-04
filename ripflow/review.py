@@ -43,8 +43,15 @@ def find_albums(root: Path) -> tuple[list[Path], list[Path]]:
 
 
 def _record(folder: Path, entry: dict) -> None:
-    if folder.is_dir():
+    """Note the decision in the folder's ripflow.json. A failure is reported, not fatal: on
+    Windows a folder just emptied and removed while Explorer (or a share) still has it open lingers
+    in a "delete pending" state where nothing can be written - the album itself is already done."""
+    if not folder.is_dir():
+        return
+    try:
         albumstate.save(folder, {**albumstate.load(folder), KEY: entry})
+    except OSError as e:
+        print(f"  note: could not record the review in {folder}: {e}")
 
 
 def review(cfg: dict, root: Path, *, move: bool = False, include_skipped: bool = False,
@@ -81,9 +88,13 @@ def review(cfg: dict, root: Path, *, move: bool = False, include_skipped: bool =
             for o in outcomes:
                 if o.decision:
                     entry = {"result": o.decision, "date": albumstate.today(), "release": o.release}
-                    _record(o.source, entry)
                     if o.decision == "applied" and o.dest:
                         _record(o.dest, entry)
+                    # the source too, unless the album moved out of it (then it is gone, or only
+                    # leftovers remain - a record there would recreate or keep the old folder)
+                    if o.decision != "applied" or not o.dest or o.dest == o.source \
+                            or any(o.source.glob("*.flac")):
+                        _record(o.source, entry)
                     tally[o.decision] += 1
                 elif any("non-FLAC audio" in p for p in o.problems):
                     tally["has non-FLAC audio"] += 1
