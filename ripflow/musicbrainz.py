@@ -10,6 +10,7 @@ from .config import log
 from .discid import Toc
 from .flacfile import FlacInfo
 import re
+import unicodedata
 
 from .util import NetworkError, NotFound, ascii_punctuation, http_get, lead_int, similar, strip_edition
 
@@ -402,9 +403,35 @@ def choose(releases: list[dict], **kw) -> tuple[tuple[dict, dict] | None, list[s
     return ((ranked[0].release, ranked[0].medium) if ranked else None), lines
 
 
-def _credit(ac: list[dict]) -> tuple[str, list[str], list[str]]:
-    text = "".join((c.get("name") or c["artist"]["name"]) + c.get("joinphrase", "") for c in ac)
+_JOINED = re.compile(r"\s(?:&|and|feat\.?|ft\.?|featuring|with|x|vs\.?|versus|\+|/)\s|,\s|;\s", re.I)
+
+
+def _latin(text: str) -> bool:
+    """Every letter is a Latin letter (accents allowed)."""
+    return all(unicodedata.name(c, "").startswith("LATIN") for c in text if c.isalpha())
+
+
+def _credit(ac: list[dict], standard: bool = False) -> tuple[str, list[str], list[str]]:
+    """The credit as printed on the release ("Offspring"), the artists' own names and ids. With
+    `standard`, a credit of one artist uses the artist's own MusicBrainz name instead of the
+    name it was credited as ("Offspring" -> "The Offspring"), like Picard's "Use standardized
+    artist names". Credits of several artists keep their credited names, and so does a lone
+    credit whose name reads like several artists ("X & The Offspring") when the artist's own
+    name doesn't, or a credit in Latin letters for an artist whose own name is in another script
+    ("Utada Hikaru", not "宇多田ヒカル")."""
+    def shown(c):
+        own, as_credited = c["artist"]["name"], c.get("name") or c["artist"]["name"]
+        if standard and len(ac) == 1 and not (_JOINED.search(as_credited) and not _JOINED.search(own)) \
+                and not (_latin(as_credited) and not _latin(own)):
+            return own
+        return as_credited
+    text = "".join(shown(c) + c.get("joinphrase", "") for c in ac)
     return text, [c["artist"]["name"] for c in ac], [c["artist"]["id"] for c in ac]
+
+
+def credit_names(ac: list[dict]) -> list[str]:
+    """The credited name and the standardized one (for comparing with the files' artist tag)."""
+    return list(dict.fromkeys([_credit(ac)[0], _credit(ac, True)[0]]))
 
 
 def title_case(text: str) -> str:
@@ -460,7 +487,8 @@ def full_title(title: str, comment: str) -> str:
 
 
 def build_album(rel: dict, medium: dict, prefs: dict | None = None) -> Album:
-    artist, artist_names, artist_ids = _credit(rel.get("artist-credit", []))
+    standard = (prefs or {}).get("standardized_artist_names", True)
+    artist, artist_names, artist_ids = _credit(rel.get("artist-credit", []), standard)
     rg = rel.get("release-group") or {}
     infos = rel.get("label-info") or []
     labels = list(dict.fromkeys(n for i in infos if (n := (i.get("label") or {}).get("name"))))
@@ -470,7 +498,7 @@ def build_album(rel: dict, medium: dict, prefs: dict | None = None) -> Album:
     for i, t in enumerate(medium["tracks"], 1):
         rec = t.get("recording") or {}
         ac = t.get("artist-credit") or rec.get("artist-credit") or rel.get("artist-credit", [])
-        name, names, ids = _credit(ac)
+        name, names, ids = _credit(ac, standard)
         tracks.append(Track(i, t.get("title") or rec.get("title", f"Track {i:02d}"), name, names, ids,
                             rec.get("id", ""), t.get("id", ""), sort_of(ac), rec.get("isrcs") or []))
     sort = sort_of(rel.get("artist-credit", []))
@@ -634,7 +662,7 @@ def identify(mb: MusicBrainz, cfg: dict, infos: list[FlacInfo], *, discid: str |
             # a lookup by track lengths knows nothing of the artist: drop other artists' releases
             before = len(pool)
             pool = {k: r for k, r in pool.items()
-                    if similar(_credit(r.get("artist-credit", []))[0], artist) >= 0.8}
+                    if max(similar(n, artist) for n in credit_names(r.get("artist-credit", []))) >= 0.8}
             if len(pool) < before:
                 out.notes.append(f"fuzzy TOC: dropped {before - len(pool)} release(s) by other artists")
         album = hint_album or (albums.pop() if len(albums) == 1 else "")
@@ -646,7 +674,8 @@ def identify(mb: MusicBrainz, cfg: dict, infos: list[FlacInfo], *, discid: str |
                     and h["id"] not in pool][:15]
             full = [mb.release(h["id"]) for h in hits]
             if artist:
-                full = [r for r in full if similar(_credit(r.get("artist-credit", []))[0], artist) >= 0.8]
+                full = [r for r in full
+                        if max(similar(n, artist) for n in credit_names(r.get("artist-credit", []))) >= 0.8]
             pool.update((r["id"], r) for r in full)
             out.notes.append(f"tag search ({artist or '?'} / {album}): {len(full)} more release(s)")
         if pool and accept(list(pool.values()), False, attached,

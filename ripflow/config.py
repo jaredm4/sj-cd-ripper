@@ -45,6 +45,11 @@ DEFAULTS: dict = {
         # file names and store lookups: "Days of the New (Red Album)". A comma-separated part
         # that is one of the texts in title_comment_skip is left out - whole matches, ignoring
         # case, spacing and brackets ("[E]" = "e"). Add your own; setting this replaces the list.
+        # ARTIST / ALBUMARTIST and the names use the artist's own MusicBrainz name, not the
+        # name a release credits them as ("Offspring" -> "The Offspring"), like Picard's "Use
+        # standardized artist names". Only for credits of one artist: "Electric Callboy feat.
+        # The Offspring" stays as credited.
+        "standardized_artist_names": True,
         "title_comment": True,
         "title_comment_skip": [
             "explicit", "explicit lyrics", "explicit version", "explicit edition", "explicit content",
