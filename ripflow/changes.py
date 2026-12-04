@@ -95,16 +95,61 @@ def render(rows: list[tuple[str, str, str]], width: int | None = None) -> str:
 _MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 
-def ask(view=None, check=None, drop: bool = False, local: bool = False) -> str:
+def comment_suffix(text: str) -> str:
+    """What you typed as the album title's comment, as it goes after the title: brackets added
+    when you left them out ("1995 remaster" -> "(1995 Remaster)"; your own (...) or [...] kept),
+    lower-case words capitalised as ripflow does for MusicBrainz comments. Empty = no comment."""
+    from .musicbrainz import title_case
+    t = " ".join(text.split())
+    if not t:
+        return ""
+    if not ((t[0] == "(" and t[-1] == ")") or (t[0] == "[" and t[-1] == "]")):
+        t = f"({t.strip('()[] ')})"
+    return title_case(t)
+
+
+def ask_comment(bare_title: str, now: str, hint: str = "") -> str:
+    """Ask for the album title's comment (the text after the title, such as "(1995 Remaster)").
+    Returns the suffix to use - "" for none."""
+    print(f'\n  Album title: "{bare_title}"' + (f', comment now: {now}' if now else ", no comment now"))
+    if hint:
+        print(f"  (the current folder name has: {hint})")
+    try:
+        typed = input("  Comment to put after the title (brackets are added if you leave them out; "
+                      "leave blank for no comment): ")
+    except EOFError:
+        typed = now
+    suffix = comment_suffix(typed)
+    print(f'  -> "{bare_title}{" " + suffix if suffix else ""}"')
+    return suffix
+
+
+def ask_conflict() -> str:
+    """The album's names are taken by another copy already in the library: c (give this one a
+    title comment) or s (skip for now)."""
+    while True:
+        try:
+            answer = input("Another copy has these names. c = add a comment to this album's title "
+                           "(e.g. 1995 Remaster), s = skip for now: ").strip().lower()
+        except EOFError:
+            return "s"
+        if answer in ("c", "comment"):
+            return "c"
+        if answer in ("s", "skip", ""):
+            return "s"
+        print("  please answer c or s")
+
+
+def ask(view=None, check=None, comment: bool = False, local: bool = False) -> str:
     """y, n, s, or a MusicBrainz release id ("id:<mbid>") pasted as an id or a link. Anything
     else (or just Enter) asks again; case does not matter. With `view` (a function), v calls it
     - shows the cover art before/after - and asks again. With `check`, a pasted release is
     first passed to it: it returns an error to show (then the question comes again) or "" (ok).
-    With `drop` (the album title carries a comment), d is offered too: drop that comment.
+    With `comment`, c is offered: add, change or remove the album title's comment.
     With `local` (the cover found is not the album's own image file, and it has one), l is
     offered: use the local cover file instead."""
     prompt = ("Apply these changes? y = yes, n = no (pick another release)"
-              + (", d = drop comment title" if drop else "")
+              + (", c = change the title comment" if comment else "")
               + (", l = use the local cover file" if local else "") + ", s = skip album"
               + (", v = view cover art" if view else "") + ", or paste a release id/link: ")
     while True:
@@ -121,8 +166,8 @@ def ask(view=None, check=None, drop: bool = False, local: bool = False) -> str:
             return "n"
         if answer in ("s", "skip"):
             return "s"
-        if drop and answer in ("d", "drop"):
-            return "d"
+        if comment and answer in ("c", "comment"):
+            return "c"
         if local and answer in ("l", "local"):
             return "l"
         m = _MBID.search(answer)
@@ -133,7 +178,7 @@ def ask(view=None, check=None, drop: bool = False, local: bool = False) -> str:
                 return "id:" + mbid
             print(f"  {problem}")
             continue
-        print("  please answer y, n" + (", d" if drop else "") + (", l" if local else "") + " or s"
+        print("  please answer y, n" + (", c" if comment else "") + (", l" if local else "") + " or s"
               + (", or v to view the cover art" if view else "")
               + ", or paste a release id/link")
 

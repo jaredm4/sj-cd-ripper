@@ -179,14 +179,18 @@ the animated cover, and the dynamic range and ReplayGain that are measured after
 - `y` - go ahead
 - `n` - wrong release: the release list comes up (ignoring the files' own MusicBrainz id tag),
   you pick another or paste a release link, and you get a new table
-- `d` - drop the comment from the album title: the same release, titled without the comment
-  ripflow added ("Chronicle (Silver Disc Face, Made In Japan)" -> "Chronicle"), and you get a
-  new table. Offered only when the title has such a comment.
+- `c` - change the album title's comment: add one ("Kill 'Em All" -> "Kill 'Em All (1995
+  Remaster)", for a second copy of an album you keep), change it, or remove the one MusicBrainz
+  gave ("Chronicle (Silver Disc Face, Made In Japan)" -> "Chronicle"). Type the text; brackets
+  are added if you leave them out, and lower-case words get capitals like MusicBrainz comments
+  do. Leave it blank for no comment. It goes into the ALBUM tag, the folder and the file names,
+  and you get a new table. ripflow keeps it in the album's `ripflow.json` (for that release), so
+  later runs use it instead of MusicBrainz's.
 - `l` - use the album's own cover file: when the cover found (online, or embedded in a track) is
   worse than the cover/folder/front/cover-static image in the folder. The same release again,
   with the cover taken from that file only, as with `--only-local-art` (the newest such file
   wins); it becomes the still cover and the 600x600 art embedded in every track, and you get a
-  new table to check (`v` shows it). The choice holds for `d`, `n` or a pasted release after it.
+  new table to check (`v` shows it). The choice holds for `c`, `n` or a pasted release after it.
   No new animated cover is looked for; an existing one is kept. Offered only when the folder has
   such a file and it isn't already the chosen cover.
 - `s` - skip the album; nothing is changed. If every album was skipped, the exit code is 3.
@@ -196,8 +200,14 @@ the animated cover, and the dynamic range and ReplayGain that are measured after
 - `v` - view the cover art: opens a before/after picture (the current cover file, the current
   embedded art, and the new cover) in your default image viewer, then asks again
 
+When the album's names are already taken in the library by other files - usually another copy of
+the same album, such as the original pressing beside a remaster - ripflow asks (`review`, and
+`process --ask`) before giving up: `c` to give this copy a title comment, which puts it in its
+own folder with its own names, or `s` to skip it for now. The current folder name's bracketed text
+is shown as a hint ("(1995 remaster)").
+
 `process --ask` asks every time, even when nothing would change, so you can still pick
-another release or drop the title comment. `review` passes over an album where nothing would
+another release or change the title comment. `review` passes over an album where nothing would
 change (no renames, no tag changes, the same cover image and embedded art, dynamic range and
 ReplayGain already measured, no animated cover to look for): the log says `No changes needed`
 and nothing is written or copied. To be asked about such an album, run `process --ask` on it.

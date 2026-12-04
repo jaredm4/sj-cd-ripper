@@ -284,10 +284,25 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
             for key, g in groups.items()]
 
 
+TITLE_COMMENT = "title_comment"     # ripflow.json: {"text": "(1995 Remaster)" or "", "release": mbid}
+
+
+def _suffix_of(album) -> str:
+    """The comment part of the album's title as it stands ("(1995 Remaster)"), or ""."""
+    return album.title[len(album.bare_title):].strip() if album.title.startswith(album.bare_title) else ""
+
+
+def _folder_comment(folder: str, title: str) -> str:
+    """Bracketed text in the folder's name that the title doesn't have - "(1995 remaster)" in
+    "Kill 'Em All (1995 remaster)" - offered as a hint when you're asked for a comment."""
+    have = title.lower()
+    return " ".join(m for m in re.findall(r"\([^()]*\)|\[[^\[\]]*\]", folder) if m.lower() not in have)
+
+
 def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip, no_cover,
                    ignore_local_art=False, only_local_art=False, chooser=None, confirm=False,
                    show_art=False, repick=False, checks=None, turned_down="", prefer_discid=False,
-                   ndiscs=None, drop_comment=False, always_ask=False) -> Outcome:
+                   ndiscs=None, title_comment=None, always_ask=False) -> Outcome:
     src_dir = files[0].parent
     out = Outcome(source=src_dir)
     say = out.report.append
@@ -403,9 +418,17 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
 
     naming = cfg["naming"]
     album = ident.album
-    if drop_comment and album and album.bare_title and album.title != album.bare_title:
-        say(f"  you dropped the title comment: {album.title} -> {album.bare_title}")
-        album = ident.album = dataclasses.replace(album, title=album.bare_title)
+    # the title's comment: yours (given at the prompt now, or earlier for this release and kept in
+    # ripflow.json), else MusicBrainz's
+    if album and title_comment is None and not rip:
+        kept = albumstate.load(src_dir).get(TITLE_COMMENT) or {}
+        if kept.get("release") == album.mbid and isinstance(kept.get("text"), str):
+            title_comment = kept["text"]
+    if album and title_comment is not None:
+        new_title = f"{album.bare_title} {title_comment}" if title_comment else album.bare_title
+        if new_title != album.title:
+            say(f"  your title comment: {album.title} -> {new_title}")
+        album = ident.album = dataclasses.replace(album, title=new_title)
     have_tags = not rip and all(i.tag("ALBUM") and i.tag("TITLE") for i in flacs)
     unknown = False
     if album:
@@ -536,8 +559,21 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     if len(set(targets)) != len(targets):
         conflicts.append(dest_dir / "(two tracks map to the same file name)")
     if conflicts:
-        out.problems.append(f"destination already has {len(conflicts)} of these files "
-                            f"(e.g. {conflicts[0].name}) - nothing moved, source left in {src_dir}")
+        problem = (f"destination already has {len(conflicts)} of these files "
+                   f"(e.g. {conflicts[0].name}) - nothing moved, source left in {src_dir}")
+        if confirm and album and not rip and not dry_run:
+            # most likely another copy of the album (an older pressing, a remaster) - a title
+            # comment of its own gives this one its own folder and names
+            print(f"\n  {problem.split(' - ')[0]}: {dest_dir}")
+            if changes.ask_conflict() == "c":
+                hint = _folder_comment(src_dir.name, album.title)
+                return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
+                                      rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
+                                      only_local_art=only_local_art, chooser=chooser, confirm=confirm,
+                                      always_ask=always_ask, show_art=show_art, checks=checks,
+                                      prefer_discid=prefer_discid, ndiscs=ndiscs,
+                                      title_comment=changes.ask_comment(album.bare_title, _suffix_of(album), hint))
+        out.problems.append(problem)
         out.dest = None
         return _finish(cfg, out, dry_run)
     if dry_run:
@@ -675,14 +711,13 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         view = (lambda: _show_art(cfg, src_dir, dest_dir, files[0], cover, no_cover)) if art_shown else None
         if show_art and view:
             view()
-        has_comment = bool(album and album.bare_title and album.title != album.bare_title)
         counts = {d: sum(1 for p in files if disc_of[p] == d) for d in discs_here}
         nums = {d: track_numbers([infos[p] for p in files if disc_of[p] == d]) for d in discs_here}
         # l: the cover found online (or embedded) looks wrong and the album's own image file is fine
         local_offer = bool(art_shown and not only_local_art and cover is not None
                            and not cover.source.startswith("local file")
                            and any(not is_animated(f) for f in local_still_files(cfg, [dest_dir, src_dir])))
-        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, counts, nums), drop=has_comment,
+        answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, counts, nums), comment=bool(album and not rip),
                              local=local_offer)
         if answer == "l":
             # the same release again, cover from the local file only (as --only-local-art):
@@ -692,14 +727,16 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                                   rip=rip, no_cover=no_cover, ignore_local_art=False,
                                   only_local_art=True, chooser=chooser, confirm=confirm, always_ask=always_ask,
                                   show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
-                                  drop_comment=drop_comment)
-        if answer == "d":
-            # the same release again, titled without its comment: new table, new question
+                                  title_comment=title_comment)
+        if answer == "c":
+            # the same release again, with the title comment you type (blank = none): new table,
+            # new question
+            hint = _folder_comment(src_dir.name, album.title)
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
                                   rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
                                   only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
                                   show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
-                                  drop_comment=True)
+                                  title_comment=changes.ask_comment(album.bare_title, _suffix_of(album), hint))
         if answer.startswith("id:"):
             # the release you pasted, used like --release: no search for others
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=answer[3:],
@@ -832,6 +869,9 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     elif learned_disc and not disclog.stored(memory, learned_disc[0]):
         # read from the folder's rip log this time: record it for next time
         learned[disclog.KEY] = {**(memory.get(disclog.KEY) or {}), str(learned_disc[0]): learned_disc[1]}
+    # a title comment you chose stays with the album for this release
+    if album and title_comment is not None and not rip:
+        learned[TITLE_COMMENT] = {"text": title_comment, "release": album.mbid}
     # album memory: whatever the source folder knew, plus what was learned now
     if memory or learned:
         albumstate.save(dest_dir, {**memory, **learned})
