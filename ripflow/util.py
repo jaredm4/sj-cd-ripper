@@ -115,6 +115,33 @@ def ascii_punctuation(value):
     return value
 
 
+# letters with no decomposition to an ASCII base, as in Picard's unaccent / replace_non_ascii
+_ASCII_LETTERS = {
+    "Æ": "AE", "æ": "ae", "Œ": "OE", "œ": "oe", "ß": "ss", "ẞ": "SS", "Ø": "O", "ø": "o",
+    "Đ": "D", "đ": "d", "Ð": "D", "ð": "d", "Þ": "Th", "þ": "th", "Ł": "L", "ł": "l",
+    "Ħ": "H", "ħ": "h", "ı": "i", "Ŧ": "T", "ŧ": "t", "Ŋ": "N", "ŋ": "n", "ĸ": "q",
+    "×": "x", "÷": "-", "¡": "!", "·": "-", "°": "deg",
+}
+
+
+def ascii_name(text: str) -> str:
+    """Accented and other Latin letters -> plain ASCII for file and folder names (Cortége ->
+    Cortege, Motörhead -> Motorhead, Æon -> AEon), like Picard's "Replace non-ASCII characters",
+    which keeps names stable on Mac clients over SMB (an accented letter can be stored in two
+    byte forms there). Unlike Picard, a character with no ASCII form - Japanese, Cyrillic, runes
+    - is kept as it is rather than becoming "_"; it is only stored in its composed form (NFC)."""
+    out = []
+    for c in unicodedata.normalize("NFC", text):
+        if c.isascii():
+            out.append(c)
+        elif c in _ASCII_LETTERS:
+            out.append(_ASCII_LETTERS[c])
+        else:
+            base = "".join(x for x in unicodedata.normalize("NFKD", c) if not unicodedata.combining(x))
+            out.append(base if base and base.isascii() else c)
+    return "".join(out)
+
+
 def strip_edition(text: str, all_brackets: bool = False) -> str:
     """"Hell: The Sequel (Deluxe Version)" -> "Hell: The Sequel". MusicBrainz keeps edition
     notes out of the title, so they must go before searching."""

@@ -135,6 +135,11 @@ DEFAULTS: dict = {
         "track": "{albumartist} - {album} - {track:02d} {title}",
         "track_multidisc": "{albumartist} - {album} - {disc}-{track:02d} {title}",
         "unknown_artist": "Unknown",
+        # File and folder names in plain ASCII letters: Cortége -> Cortege, Motörhead ->
+        # Motorhead (Picard's "Replace non-ASCII characters"; avoids names that stop matching on
+        # Mac clients over SMB). Tags keep the accents. Characters with no ASCII form
+        # (Japanese, Cyrillic, runes) are kept as they are.
+        "ascii_filenames": True,
     },
 }
 

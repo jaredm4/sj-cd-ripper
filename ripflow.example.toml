@@ -119,3 +119,7 @@ library = 'D:\Music'             # finished albums land here: <library>/<artist>
 # track = "{albumartist} - {album} - {track:02d} {title}"
 # track_multidisc = "{albumartist} - {album} - {disc}-{track:02d} {title}"   # also available: {artist}, {year}
 # unknown_artist = "Unknown"
+# File and folder names in plain ASCII letters: Cortége -> Cortege, Motörhead -> Motorhead, like
+# Picard's "Replace non-ASCII characters" (an accented name can stop matching on a Mac over SMB).
+# The tags keep the accents. Characters with no ASCII form (Japanese, Cyrillic, runes) are kept.
+# ascii_filenames = true

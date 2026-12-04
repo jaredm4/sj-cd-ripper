@@ -25,7 +25,7 @@ from .discid import Toc, toc_from_param, toc_from_samples
 from .flacfile import FlacError, FlacInfo, read_info, read_picture, write_tags
 from .musicbrainz import Album, MusicBrainz, build_album, identify, other_discs, release_fits, track_numbers
 from .ripper import RipResult
-from .util import AUDIO, NetworkError, NotFound, ascii_punctuation, similar, lead_int, natural_key, safe_component, safe_field
+from .util import AUDIO, NetworkError, NotFound, ascii_name, ascii_punctuation, similar, lead_int, natural_key, safe_component, safe_field
 from .verify import check_many, pick_decoder
 
 
@@ -488,7 +488,9 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                                if ident.offline else " (add the disc on MusicBrainz, then re-run "
                                                      "`ripflow process` on the folder)"))
 
-    plain = ascii_punctuation if cfg["tags"]["ascii_punctuation"] else (lambda s: s)
+    punct = ascii_punctuation if cfg["tags"]["ascii_punctuation"] else (lambda s: s)
+    # names only: the tags keep their accents
+    plain = (lambda s: ascii_name(punct(s))) if naming.get("ascii_filenames", True) else punct
     fields = {"albumartist": safe_field(plain(artist)), "album": safe_field(plain(title)),
               "year": year or "0000", "disc": disc}
     # ripped CDs go to [paths] ripped (by default the library), everything else to the library

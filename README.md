@@ -239,6 +239,12 @@ has more than one disc. As in Picard, each of `* : < > ? | "` becomes `_`, and a
 period becomes `_` (`_..And Justice for All`). Trailing periods stay on file names; on a
 folder name a trailing period also becomes `_` (`P.O.D_`), because Windows cannot store it.
 
+Names use plain ASCII letters (`[naming] ascii_filenames`, default on), as with Picard's "Replace
+non-ASCII characters": `Cortége` -> `Cortege`, `Motörhead` -> `Motorhead`, `Æon` -> `AEon`,
+`ß` -> `ss`. An accented name can be stored in two different byte forms, and Mac clients over
+SMB can then stop finding it. Only the names change; the tags keep the accents. A character with
+no ASCII form (Japanese, Cyrillic, runes) is kept as it is, where Picard would write `_`.
+
 The album title includes the release's disambiguation comment, the grey text MusicBrainz shows
 after the title (or the release group's comment when the release has none), with each word
 capitalised: `Days of the New (Red Album)`, `The Art of Survival (Deluxe Edition)`. This keeps
