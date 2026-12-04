@@ -301,7 +301,9 @@ the old file names.
 and would no longer describe a changed album). When copying, they are just left in the source.
 **When moving (`--move`, or an album processed in its own folder) they are deleted from the
 source folder, permanently** - not to the recycle bin. The `--ask` table lists them as "dropped
-file ... DELETED" before you confirm. Set `drop = []` to keep everything.
+file ... DELETED" before you confirm. A dropped file alone never makes an album count as
+changed: if nothing else would change, "No changes needed" applies and the file stays, since it
+still describes the album. Set `drop = []` to keep everything.
 
 **How an album is filed.** The new album is built in a temporary folder next to its destination
 (`.ripflow-tmp-<album>`) and renamed to its final name last, which also fixes a change of

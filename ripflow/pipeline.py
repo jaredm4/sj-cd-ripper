@@ -1057,7 +1057,7 @@ def _nothing_to_change(rows, same_embed: bool, cover) -> bool:
         if what in ("folder", "rip log"):
             return True
         if what == "dropped file":
-            return not after.startswith("DELETED")
+            return True                       # stale only if something else changes; then it goes too
         if what == "extra file":
             return after == "brought along"
         if what == "cover image":
