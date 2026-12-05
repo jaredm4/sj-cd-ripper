@@ -744,7 +744,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         if summary:
             print(f"Changes: {summary}")
         art_shown = cfg["cover"]["enabled"] and not no_cover
-        view = (lambda: _show_art(cfg, src_dir, dest_dir, files[0], cover, no_cover)) if art_shown else None
+        view = (lambda: _show_art(cfg, src_dir, dest_dir, files, cover, no_cover)) if art_shown else None
         if show_art and view:
             view()
         counts = {d: sum(1 for p in files if disc_of[p] == d) for d in discs_here}
@@ -1245,13 +1245,28 @@ def _row_unchanged(row, same_embed: bool, cover) -> bool:
     return unchanged(*row)
 
 
-def _show_art(cfg, src_dir, dest_dir, first_file, cover, no_cover) -> None:
-    """Open a before/after picture of the cover art in the default image viewer."""
+def _show_art(cfg, src_dir, dest_dir, files, cover, no_cover) -> None:
+    """Open a before/after picture of the cover art in the default image viewer. The embedded
+    tile is the first track that has art; its caption says which track, and why there is none
+    when no track has any (or a track could not be read)."""
     if no_cover or not cfg["cover"]["enabled"]:
         return
     current = _current_still(cfg, src_dir, dest_dir)
+    embedded, caption, problems = None, "now: embedded - none in any track", []
+    for n, f in enumerate(files, 1):
+        try:
+            embedded = read_picture(f)
+        except (FlacError, OSError) as e:
+            problems.append(f"{f.name}: {e}")
+            continue
+        if embedded:
+            caption = f"now: embedded, track {n} of {len(files)}" + (f" (none in {n - 1 - len(problems)} before it)"
+                                                                     if n - 1 - len(problems) > 0 else "")
+            break
+    for p in problems:
+        print(f"  embedded art: could not read {p}")
     tiles = [(f"now: {current.name}" if current else "now: no cover file", current.read_bytes() if current else None),
-             ("now: embedded", _embedded(first_file)),
+             (caption, embedded),
              (f"new: {cover.source}" if cover else "new: none found", cover.jpeg if cover else None)]
     preview = changes.art_preview(tiles)
     if preview:

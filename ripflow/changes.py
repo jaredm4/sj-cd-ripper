@@ -208,8 +208,9 @@ def art_preview(tiles: list[tuple[str, bytes | None]], size: int = 420) -> Path 
                     tile = im.convert("RGB")
                 tile.thumbnail((size, size), Image.Resampling.LANCZOS)
                 sheet.paste(tile, (x + (size - tile.width) // 2, y + (size - tile.height) // 2))
-            except Exception:
-                label += "  (unreadable)"
+            except Exception as e:
+                label += f"  (unreadable: {type(e).__name__})"
+                print(f"  art preview: {caption}: the image could not be decoded ({e})")
         else:
             draw.rectangle((x, y, x + size - 1, y + size - 1), outline=(90, 90, 90))
             draw.text((x + size // 2, y + size // 2), "none", fill=(150, 150, 150), font=font, anchor="mm")
