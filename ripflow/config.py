@@ -63,6 +63,9 @@ DEFAULTS: dict = {
     },
     "cover": {
         "enabled": True,
+        # a local cover file at least this big (px, shorter side) is kept without asking the
+        # stores; most store art is 1000-1500 px. 0 = always compare (largest wins)
+        "keep_local_at": 1000,
         "sources": ["local", "itunes"],                      # largest image from these wins
         "fallback_sources": ["coverartarchive", "deezer"],   # only if none of the above has one
         "max_aspect": 1.15,     # up to this far from square is centre-cropped; beyond it, skipped

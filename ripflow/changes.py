@@ -150,7 +150,7 @@ def ask(view=None, check=None, comment: bool = False, local: bool = False) -> st
     offered: use the local cover file instead."""
     prompt = ("Apply these changes? y = yes, n = no (pick another release)"
               + (", c = change the title comment" if comment else "")
-              + (", l = use the local cover file" if local else "") + ", s = skip album"
+              + (", l = use the local cover file (from now on)" if local else "") + ", s = skip album"
               + (", v = view cover art" if view else "") + ", or paste a release id/link: ")
     while True:
         try:

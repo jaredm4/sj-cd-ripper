@@ -317,13 +317,17 @@ def local_still_files(cfg: dict, dirs) -> list[Path]:
 def find_cover(cfg: dict, *, artist: str, album: str, various: bool = False, ntracks: int = 0,
                mbid: str = "", group_id: str = "", local_dirs: list[Path] = (),
                embedded_from: Path | None = None, only_local: bool = False,
-               found: dict | None = None, barcode: str = "", edition_note: str = "") -> tuple[Cover | None, list[str]]:
+               found: dict | None = None, barcode: str = "", edition_note: str = "",
+               keep_local_at: int = 0) -> tuple[Cover | None, list[str]]:
     """Largest usable image from `sources`; only if those yield nothing, the largest from
     `fallback_sources`. Slightly non-square images are centre-cropped to a square. Never raises.
 
     only_local: use nothing but cover/folder/front image files in `local_dirs` (no embedded
     art, no online lookups). If there are several, the most recently modified one wins, so a
     file you just dropped in overrides older art.
+
+    keep_local_at: a local cover file at least this big (shorter side) is used without looking
+    online - store art is rarely bigger than 1000-1500 px, so asking again mostly costs time.
 
     An animated image (e.g. an animated cover.webp) is only used as the still cover when
     nothing else qualifies; its first frame is used then. `found` (a dict), if given,
@@ -388,11 +392,21 @@ def find_cover(cfg: dict, *, artist: str, album: str, various: bool = False, ntr
                 notes.append(f"{name}: {e}")
 
     groups = (["local"],) if only_local else (c["sources"], c["fallback_sources"])
+    done = False
     for group in groups:
-        for label, data, mtime in sources(group):
-            if consider(data, label, mtime):
+        for name in group:
+            for label, data, mtime in sources([name]):
+                if consider(data, label, mtime):
+                    done = True
+                    break
+            if done:
                 break
-        if best is not None:
+            if name == "local" and keep_local_at and not only_local and best is not None and best[2].startswith("local file") \
+                    and best[0] >= keep_local_at:
+                notes.append(f"{best[2]} is at least {keep_local_at}px (keep_local_at): not looked for online")
+                done = True
+                break
+        if done or best is not None:
             break
     if best is None and animated_fallback:
         data, label = animated_fallback

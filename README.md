@@ -174,7 +174,11 @@ With `--ask`, `process` works out everything it would do, then stops before chan
 and shows it as a table: the MusicBrainz release (with its link), the folder and each renamed
 file, every tag that changes (old -> new; tags that differ per track such as MusicBrainz ids
 are summed up, titles are listed per track), the cover image and embedded art it will use,
-the animated cover, and the dynamic range and ReplayGain that are measured afterwards. Answer:
+the animated cover, and the dynamic range and ReplayGain that are measured afterwards. Under the
+table, one line names the kinds of things that actually change (`Changes: folder name, file
+names, tags, embedded art`), since a narrow window cuts the table's cells short. Embedded art
+that is the same picture at the same size, only encoded differently (embedded by another tool),
+counts as unchanged; otherwise the row says how many tracks differ or lack art. Answer:
 
 - `y` - go ahead
 - `n` - wrong release: the release list comes up (ignoring the files' own MusicBrainz id tag),
@@ -191,9 +195,13 @@ the animated cover, and the dynamic range and ReplayGain that are measured after
   worse than the cover/folder/front/cover-static image in the folder. The same release again,
   with the cover taken from that file only, as with `--only-local-art` (the newest such file
   wins); it becomes the still cover and the 600x600 art embedded in every track, and you get a
-  new table to check (`v` shows it). The choice holds for `c`, `n` or a pasted release after it.
-  No new animated cover is looked for; an existing one is kept. Offered only when the folder has
-  such a file and it isn't already the chosen cover.
+  new table to check (`v` shows it). The choice holds for `c`, `n` or a pasted release after it,
+  and is kept in the album's `ripflow.json`: later runs (and `covers`) use the local file without
+  asking the stores, and look for no animated cover either, since Apple's would belong to the
+  same artwork you turned down; an existing one is kept. If the local cover is already in place,
+  that is "No changes needed" and only `ripflow.json` is written. `--ignore-local-art` looks
+  online again and, when you apply its result, forgets the choice. Offered when the folder has
+  such a file.
 - `s` - skip the album; nothing is changed. If every album was skipped, the exit code is 3.
 - a release id or a MusicBrainz release link, pasted - use that release instead, without searching
   for others (it must have a disc with as many tracks as the files); you get a new table
@@ -450,8 +458,11 @@ moves each album's entry into its `ripflow.json`, after which the old file can b
 
 Primary sources (`sources`): an existing `cover/folder/front.jpg|png`, the art embedded in the
 first track, and Apple (iTunes search API, the Apple Music catalogue). The largest image among
-them wins. Only when none of them has a usable image are the `fallback_sources` tried: Cover
-Art Archive (original-size front image, often a scan) and Deezer (1000 px).
+them wins, except that a local cover file of at least `keep_local_at` (1000 px) is kept
+without asking the stores at all: store art is mostly 1000-1500 px, so asking again would mostly
+cost time on a library-wide pass. Set it to 0 to always compare. Only when none of them has a
+usable image are the `fallback_sources` tried: Cover Art Archive (original-size front image,
+often a scan) and Deezer (1000 px).
 
 Stores list every edition of an album under nearly the same name, so the store album is chosen
 on signals that don't depend on naming, strongest first: its UPC equals the release's barcode

@@ -5,6 +5,7 @@ Used directly by `ripflow process <folder>` and by the disc watcher after each r
 from __future__ import annotations
 
 import fnmatch
+import io
 import os
 import time
 import re
@@ -285,6 +286,7 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
 
 
 TITLE_COMMENT = "title_comment"     # ripflow.json: {"text": "(1995 Remaster)" or "", "release": mbid}
+COVER_CHOICE = "cover_choice"       # ripflow.json: {"source": "local", "chosen": date} - you pressed l
 
 
 def _suffix_of(album) -> str:
@@ -302,7 +304,7 @@ def _folder_comment(folder: str, title: str) -> str:
 def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip, no_cover,
                    ignore_local_art=False, only_local_art=False, chooser=None, confirm=False,
                    show_art=False, repick=False, checks=None, turned_down="", prefer_discid=False,
-                   ndiscs=None, title_comment=None, always_ask=False) -> Outcome:
+                   ndiscs=None, title_comment=None, always_ask=False, pin_local=False) -> Outcome:
     src_dir = files[0].parent
     out = Outcome(source=src_dir)
     say = out.report.append
@@ -570,7 +572,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                 hint = _folder_comment(src_dir.name, album.title)
                 return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
                                       rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                      only_local_art=only_local_art, chooser=chooser, confirm=confirm,
+                                      only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm,
                                       always_ask=always_ask, show_art=show_art, checks=checks,
                                       prefer_discid=prefer_discid, ndiscs=ndiscs,
                                       title_comment=changes.ask_comment(album.bare_title, _suffix_of(album), hint))
@@ -589,6 +591,12 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     # album memory (ripflow.json): the destination's own, or the source's when it has none yet
     memory = albumstate.load(dest_dir) or albumstate.load(src_dir)
     learned: dict = {}
+    # you chose the album's own cover file before (l): only that, and no animated cover from
+    # Apple Music, whose match gave the wrong artwork (--ignore-local-art looks online again)
+    pinned = (memory.get(COVER_CHOICE) or {}).get("source") == "local" and not ignore_local_art
+    pin_typed = pin_local                              # l pressed this run
+    if pinned or pin_local:
+        only_local_art = pin_local = True
     ask_now = confirm and not dry_run
     make_animated = None
     renamed: list[str] = []
@@ -604,7 +612,11 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                                   mbid=album.mbid if album else "", group_id=album.group_id if album else "",
                                   local_dirs=[] if ignore_local_art else [dest_dir, src_dir],
                                   embedded_from=None if ignore_local_art else files[0],
-                                  only_local=only_local_art, found=found, **product)
+                                  only_local=only_local_art, found=found,
+                                  keep_local_at=0 if ignore_local_art else cfg["cover"].get("keep_local_at", 0),
+                                  **product)
+        if pinned:
+            say("  the local cover file is used: you chose it before (ripflow.json; --ignore-local-art looks online)")
         say("\n== Cover art ==")
         for line in renamed + ([parked] if parked else []):
             say(f"  {line}")
@@ -685,8 +697,9 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
 
     # --ask: show everything that is about to change and wait for your answer ---------
     if ask_now:
+        embed_state = _embed_check(files, cover)
         rows = _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, cover,
-                            renamed + ([parked] if parked else []), anim_plan, no_cover)
+                            renamed + ([parked] if parked else []), anim_plan, no_cover, embed_state)
         if lyric_plan:
             rows.append(("lyrics", lyric_plan.before, lyric_plan.after))
         print(f"\n== Proposed changes: {out.label} ==")
@@ -699,26 +712,37 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             print("MusicBrainz: no match" + (" (unreachable)" if ident.offline else ""))
         for p in out.problems:
             print(f"Attention: {p}")
-        same_embed = cover is not None and all(_embedded(f) == cover.embed[0] for f in files)
+        same_embed = cover is not None and embed_state[0]
         # (with always_ask - `process --ask`, `review --ask` - you are asked anyway)
         if not always_ask and _nothing_to_change(rows, same_embed, cover):
             out.decision = "unchanged"
             out.dest = src_dir                 # nothing was filed anywhere
             log.info("No changes needed: %s", out.label)
-            if comment_typed and album and not dry_run:
-                # the comment you just typed is what the album already has (named before ripflow
-                # remembered comments): note it in ripflow.json so later runs use it - no other file
-                # is touched
-                entry = {"text": title_comment, "release": album.mbid}
-                if albumstate.load(src_dir).get(TITLE_COMMENT) != entry:
-                    albumstate.save(src_dir, {**albumstate.load(src_dir), TITLE_COMMENT: entry})
-                    log.info("Title comment noted in ripflow.json: %s", title_comment or "(none)")
-                    say(f"  title comment noted in ripflow.json: {title_comment or '(none)'}")
+            # what you just chose (c, l) is what the album already has - named or given its cover
+            # before ripflow remembered such choices: note it in ripflow.json so later runs keep
+            # it. No other file is touched.
+            note = {}
+            if comment_typed and album:
+                note[TITLE_COMMENT] = {"text": title_comment, "release": album.mbid}
+            if pin_typed and not pinned:
+                note[COVER_CHOICE] = {"source": "local", "chosen": albumstate.today()}
+            have = albumstate.load(src_dir)
+            note = {k: v for k, v in note.items() if have.get(k) != v}
+            if note and not dry_run:
+                albumstate.save(src_dir, {**have, **note})
+                for k in note:
+                    what = (f"title comment {title_comment or '(none)'}" if k == TITLE_COMMENT
+                            else "the local cover file stays your choice")
+                    log.info("Noted in ripflow.json: %s", what)
+                    say(f"  noted in ripflow.json: {what}")
                 say("\n  No changes needed - nothing else was written")
             else:
                 say("\n  No changes needed - nothing was written")
             return _finish(cfg, out, dry_run)
         print(changes.render(rows) if rows else "(no changes to tags, names or art)")
+        summary = _change_summary(rows, same_embed, cover)
+        if summary:
+            print(f"Changes: {summary}")
         art_shown = cfg["cover"]["enabled"] and not no_cover
         view = (lambda: _show_art(cfg, src_dir, dest_dir, files[0], cover, no_cover)) if art_shown else None
         if show_art and view:
@@ -726,8 +750,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         counts = {d: sum(1 for p in files if disc_of[p] == d) for d in discs_here}
         nums = {d: track_numbers([infos[p] for p in files if disc_of[p] == d]) for d in discs_here}
         # l: the cover found online (or embedded) looks wrong and the album's own image file is fine
-        local_offer = bool(art_shown and not only_local_art and cover is not None
-                           and not cover.source.startswith("local file")
+        # (also when the local file already won: l then makes it stick, and stops the animated lookups)
+        local_offer = bool(art_shown and not pin_local and cover is not None
                            and any(not is_animated(f) for f in local_still_files(cfg, [dest_dir, src_dir])))
         answer = changes.ask(view, check=lambda mbid: release_fits(mb, mbid, counts, nums), comment=bool(album and not rip),
                              local=local_offer)
@@ -737,23 +761,23 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run,
                                   forced_release=album.mbid if album else forced_release,
                                   rip=rip, no_cover=no_cover, ignore_local_art=False,
-                                  only_local_art=True, chooser=chooser, confirm=confirm, always_ask=always_ask,
-                                  show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
-                                  title_comment=title_comment)
+                                  only_local_art=True, pin_local=True, chooser=chooser, confirm=confirm,
+                                  always_ask=always_ask, show_art=show_art, checks=checks,
+                                  prefer_discid=prefer_discid, ndiscs=ndiscs, title_comment=title_comment)
         if answer == "c":
             # the same release again, with the title comment you type (blank = none): new table,
             # new question
             hint = _folder_comment(src_dir.name, album.title)
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
                                   rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                  only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
+                                  only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask,
                                   show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
                                   title_comment=changes.ask_comment(album.bare_title, _suffix_of(album), hint))
         if answer.startswith("id:"):
             # the release you pasted, used like --release: no search for others
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=answer[3:],
                                   rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                  only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
+                                  only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask,
                                   show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
                                   turned_down=album.mbid if album else "(no match)")
         if answer == "n":
@@ -763,7 +787,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             else:
                 return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=None,
                                       rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                      only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
+                                      only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask,
                                       show_art=show_art, repick=True, checks=checks, prefer_discid=prefer_discid,
                                       ndiscs=ndiscs,
                                       turned_down=album.mbid if album else "(no match)")
@@ -884,8 +908,14 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     # a title comment you chose stays with the album for this release
     if album and title_comment is not None and not rip:
         learned[TITLE_COMMENT] = {"text": title_comment, "release": album.mbid}
+    if pin_local and not rip:
+        learned[COVER_CHOICE] = (memory.get(COVER_CHOICE) if pinned else None) or \
+            {"source": "local", "chosen": albumstate.today()}
+    unpinned = ignore_local_art and COVER_CHOICE in memory and not pin_local
+    if unpinned:
+        memory = {k: v for k, v in memory.items() if k != COVER_CHOICE}   # you looked online again
     # album memory: whatever the source folder knew, plus what was learned now
-    if memory or learned:
+    if memory or learned or unpinned:
         albumstate.save(dest_dir, {**memory, **learned})
         if move and not _same(src_dir, dest_dir) and (src_dir / albumstate.FILE).is_file():
             (src_dir / albumstate.FILE).unlink()
@@ -1069,8 +1099,50 @@ def _embedded(path: Path) -> bytes | None:
         return None
 
 
+def _embed_check(files, cover) -> tuple[bool, str]:
+    """Is the art embedded in every track already what ripflow would embed? Byte-identical, or
+    the same picture at the same size in another encoding (embedded earlier by Picard or an older
+    ripflow: decoded, the pixels differ only by compression noise) both count as the same - re-
+    embedding would change nothing you can see. Returns (same, note for the --ask table)."""
+    if cover is None:
+        return True, ""
+    want, ww, wh = cover.embed
+    missing, other, recoded = 0, 0, 0
+    for f in files:
+        have = _embedded(f)
+        if have == want:
+            continue
+        if have is None:
+            missing += 1
+        elif _looks_same(have, want, ww, wh):
+            recoded += 1
+        else:
+            other += 1
+    n = len(files)
+    notes = ([f"missing in {missing} of {n}"] if missing else []) + \
+        ([f"different in {other} of {n}"] if other else [])
+    if recoded and not notes:
+        notes = ["same picture, re-encoded"]
+    return not (missing or other), ", ".join(notes)
+
+
+def _looks_same(a: bytes, b: bytes, w: int, h: int) -> bool:
+    """Same size, and the pictures match once decoded (mean difference per channel under 3 of
+    255 at 64x64 - JPEG re-encoding noise, not a different image)."""
+    try:
+        from PIL import Image, ImageChops, ImageStat
+        with Image.open(io.BytesIO(a)) as ia, Image.open(io.BytesIO(b)) as ib:
+            if ia.size != (w, h) or ib.size != (w, h):
+                return False
+            sa = ia.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR)
+            sb = ib.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR)
+        return max(ImageStat.Stat(ImageChops.difference(sa, sb)).mean) < 3
+    except Exception:
+        return False
+
+
 def _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, cover, cover_renames,
-                 anim_plan, no_cover) -> list[tuple[str, str, str]]:
+                 anim_plan, no_cover, embed_state=(True, "")) -> list[tuple[str, str, str]]:
     """What --ask shows: (what, before, after) for everything this run is about to change."""
     rows: list[tuple[str, str, str]] = []
     if _same(src_dir, dest_dir):
@@ -1103,8 +1175,10 @@ def _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, co
             same = " (the same image)" if old == cover.jpeg else ""
             rows.append(("cover image", before, f"{cover.source} {cover.width}x{cover.height}{same}"))
             ew, eh = cover.embed[1], cover.embed[2]
-            rows.append(("embedded art", changes.picture_size(_embedded(files[0])),
-                         f"{ew}x{eh} from the cover image, in every track"))
+            same_embed, embed_note = embed_state
+            rows.append(("embedded art", changes.picture_size(_embedded(files[0]))
+                         + (f" ({embed_note})" if embed_note else ""),
+                         "unchanged" if same_embed else f"{ew}x{eh} from the cover image, in every track"))
         for line in cover_renames:
             rows.append(("cover files", "", line.replace("would be ", "")))
         rows.append(("animated cover", "cover.webp" if (src_dir / "cover.webp").exists()
@@ -1121,6 +1195,35 @@ def _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, co
 def _nothing_to_change(rows, same_embed: bool, cover) -> bool:
     """True when the --ask rows hold nothing that would change the album (copying it as it is
     to another folder does not count)."""
+    return all(_row_unchanged(r, same_embed, cover) for r in rows)
+
+
+_KIND = {"cover image": "cover image", "embedded art": "embedded art", "cover files": "cover file names",
+         "animated cover": "animated cover", "dynamic range": "dynamic range", "ReplayGain": "ReplayGain",
+         "lyrics": "lyrics", "extra file": "extra file names", "dropped file": "dropped files"}
+
+
+def _change_summary(rows, same_embed: bool, cover) -> str:
+    """One line under the table: the kinds of things that change ("file names, tags, embedded
+    art"), readable whatever the table's cells were cut to."""
+    kinds = []
+    for what, before, after in rows:
+        if what == "folder":
+            # copying or moving it as it is isn't a change; a new name is
+            last = lambda p: re.split(r"[\\/]", p.rstrip("\\/"))[-1]
+            kind = "folder name" if last(before) != last(after) else None
+        elif what == "dropped file":
+            kind = "dropped files" if after.startswith("DELETED") else None
+        elif _row_unchanged((what, before, after), same_embed, cover):
+            kind = None
+        else:
+            kind = "file names" if what.startswith("file #") else _KIND.get(what, "tags")
+        if kind and kind not in kinds:
+            kinds.append(kind)
+    return ", ".join(kinds)
+
+
+def _row_unchanged(row, same_embed: bool, cover) -> bool:
     def unchanged(what: str, before: str, after: str) -> bool:
         if what in ("folder", "rip log"):
             return True
@@ -1139,7 +1242,7 @@ def _nothing_to_change(rows, same_embed: bool, cover) -> bool:
         if what == "lyrics":
             return after == "unchanged"
         return False                       # renamed files, tags, cover file renames
-    return all(unchanged(*r) for r in rows)
+    return unchanged(*row)
 
 
 def _show_art(cfg, src_dir, dest_dir, first_file, cover, no_cover) -> None:

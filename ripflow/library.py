@@ -205,6 +205,10 @@ def _one_album(cfg: dict, folder: Path, root: Path, legacy: dict, *, dry_run: bo
         row["animated"] = "already there"
     elif not c["animated"]:
         row["animated"] = "off in config"
+    elif (mem.get("cover_choice") or {}).get("source") == "local" and not recheck:
+        # you chose the album's own still cover over Apple's: Apple's animated one would be for
+        # that (other) artwork too
+        row["animated"] = "skipped (you chose the local cover)"
     elif not too_big and not recheck and seen_anim.get("result") in NO_ANIMATION:
         row["animated"] = f"skipped ({seen_anim['result']} on {seen_anim.get('checked', '?')})"
     else:
