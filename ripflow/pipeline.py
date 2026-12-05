@@ -420,6 +420,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     album = ident.album
     # the title's comment: yours (given at the prompt now, or earlier for this release and kept in
     # ripflow.json), else MusicBrainz's
+    comment_typed = title_comment is not None          # typed at the prompt this run
     if album and title_comment is None and not rip:
         kept = albumstate.load(src_dir).get(TITLE_COMMENT) or {}
         if kept.get("release") == album.mbid and isinstance(kept.get("text"), str):
@@ -704,7 +705,18 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             out.decision = "unchanged"
             out.dest = src_dir                 # nothing was filed anywhere
             log.info("No changes needed: %s", out.label)
-            say("\n  No changes needed - nothing was written")
+            if comment_typed and album and not dry_run:
+                # the comment you just typed is what the album already has (named before ripflow
+                # remembered comments): note it in ripflow.json so later runs use it - no other file
+                # is touched
+                entry = {"text": title_comment, "release": album.mbid}
+                if albumstate.load(src_dir).get(TITLE_COMMENT) != entry:
+                    albumstate.save(src_dir, {**albumstate.load(src_dir), TITLE_COMMENT: entry})
+                    log.info("Title comment noted in ripflow.json: %s", title_comment or "(none)")
+                    say(f"  title comment noted in ripflow.json: {title_comment or '(none)'}")
+                say("\n  No changes needed - nothing else was written")
+            else:
+                say("\n  No changes needed - nothing was written")
             return _finish(cfg, out, dry_run)
         print(changes.render(rows) if rows else "(no changes to tags, names or art)")
         art_shown = cfg["cover"]["enabled"] and not no_cover

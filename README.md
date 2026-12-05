@@ -181,11 +181,12 @@ the animated cover, and the dynamic range and ReplayGain that are measured after
   you pick another or paste a release link, and you get a new table
 - `c` - change the album title's comment: add one ("Kill 'Em All" -> "Kill 'Em All (1995
   Remaster)", for a second copy of an album you keep), change it, or remove the one MusicBrainz
-  gave ("Chronicle (Silver Disc Face, Made In Japan)" -> "Chronicle"). Type the text; brackets
-  are added if you leave them out, and lower-case words get capitals like MusicBrainz comments
-  do. Leave it blank for no comment. It goes into the ALBUM tag, the folder and the file names,
+  gave ("Chronicle (Silver Disc Face, Made In Japan)" -> "Chronicle"). Type the text as you want it;
+  brackets are added if you leave them out. Leave it blank for no comment. It goes into the ALBUM tag, the folder and the file names,
   and you get a new table. ripflow keeps it in the album's `ripflow.json` (for that release), so
   later runs use it instead of MusicBrainz's.
+  If the album already has that comment (you named it by hand before, say), that is "No changes
+  needed": ripflow only notes the comment in `ripflow.json` and touches no other file.
 - `l` - use the album's own cover file: when the cover found (online, or embedded in a track) is
   worse than the cover/folder/front/cover-static image in the folder. The same release again,
   with the cover taken from that file only, as with `--only-local-art` (the newest such file

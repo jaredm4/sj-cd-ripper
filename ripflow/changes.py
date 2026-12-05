@@ -97,15 +97,15 @@ _MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 def comment_suffix(text: str) -> str:
     """What you typed as the album title's comment, as it goes after the title: brackets added
-    when you left them out ("1995 remaster" -> "(1995 Remaster)"; your own (...) or [...] kept),
-    lower-case words capitalised as ripflow does for MusicBrainz comments. Empty = no comment."""
-    from .musicbrainz import title_case
+    when you left them out ("1995 Remaster" -> "(1995 Remaster)"; your own (...) or [...] kept).
+    Otherwise exactly as typed, so it can match a name you gave the album before. Empty = no
+    comment."""
     t = " ".join(text.split())
     if not t:
         return ""
     if not ((t[0] == "(" and t[-1] == ")") or (t[0] == "[" and t[-1] == "]")):
         t = f"({t.strip('()[] ')})"
-    return title_case(t)
+    return t
 
 
 def ask_comment(bare_title: str, now: str, hint: str = "") -> str:
