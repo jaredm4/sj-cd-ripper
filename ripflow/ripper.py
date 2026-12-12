@@ -217,6 +217,53 @@ def _run_with_progress(cmd: list[str], cwd: Path, console: Path, timeout: float,
         killer.cancel()
 
 
+class _Progress:
+    """Relays cyanrip's progress lines to our log: a line whenever it moves to another track,
+    plus its latest status every `every` seconds."""
+    def __init__(self, every: float):
+        self.every, self.pending, self.track, self.last = every, b"", None, time.monotonic()
+
+    def feed(self, chunk: bytes) -> None:
+        self.pending += chunk
+        *lines, self.pending = re.split(rb"[\r\n]+", self.pending)     # progress lines end in \r
+        for raw in lines:
+            line = " ".join(raw.decode("utf-8", "replace").split())
+            m = re.search(r"track\s+(\d+),\s*progress\s*-\s*([\d.]+)%(?:,\s*ETA\s*-\s*(.+))?", line, re.I) if line else None
+            if not m:
+                continue
+            now = time.monotonic()
+            if m.group(1) != self.track or (self.every and now - self.last >= self.every):
+                started = m.group(1) != self.track
+                self.track, self.last = m.group(1), now
+                eta = m.group(3) if m.group(3) and not started else ""    # the ETA is noise at a track start
+                log.info("ripping track %s: %.0f%%%s", self.track, float(m.group(2)), f", about {eta} left" if eta else "")
+
+
+def _run_to_file(cmd: list[str], cwd: Path, console: Path, timeout: float, every: float) -> tuple[int, bool]:
+    """Run cyanrip with its output going into a file (a plain file, neither a pipe nor this
+    console), and follow that file to relay its progress to our log."""
+    progress = _Progress(every)
+    start = time.monotonic()
+    with open(console, "wb") as out, open(console, "rb") as follow:
+        proc = subprocess.Popen(cmd, cwd=cwd, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            while True:
+                code = proc.poll()
+                progress.feed(follow.read())
+                if code is not None:
+                    return code, False
+                if time.monotonic() - start > timeout:
+                    proc.kill()
+                    return proc.wait(), True
+                time.sleep(1)
+        except KeyboardInterrupt:
+            try:
+                proc.wait(timeout=60)              # cyanrip got the Ctrl+C too: let it close its files
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise
+
+
 def _run_in_console(cmd: list[str], cwd: Path, timeout: float) -> tuple[int, bool]:
     """Run cyanrip in this console, its output going straight to the screen. Its own
     progress shows there, and its log file (rip/*.log) is what ripflow reads afterwards."""
@@ -257,12 +304,14 @@ def rip_disc(cfg: dict, drive: str) -> RipResult:
     cmd = [exe, *args]
     log.info("ripping %s: %s", drive, " ".join(cmd))
     console = folder / "cyanrip-console.txt"
-    if r.get("output", "console") == "capture":
+    mode = r.get("output", "file")
+    if mode == "capture":
         code, timed_out = _run_with_progress(cmd, folder, console, r["timeout_minutes"] * 60, r["progress_seconds"])
+    elif mode == "file":
+        code, timed_out = _run_to_file(cmd, folder, console, r["timeout_minutes"] * 60, r["progress_seconds"])
     else:
-        # cyanrip 0.9.3 on Windows: with its output going into a pipe, every file it wrote came out
-        # empty (0 bytes) although it reported each track as ripped; in a console the same disc
-        # ripped fine. So by default it gets the console.
+        # cyanrip drawing its progress in a Windows console rips much slower (the default, "file",
+        # avoids that; "capture", a pipe, left only empty files on one disc)
         code, timed_out = _run_in_console(cmd, folder, r["timeout_minutes"] * 60)
         console = folder / "rip"          # its log is there
     if timed_out:

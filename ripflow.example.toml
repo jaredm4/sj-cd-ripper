@@ -24,10 +24,11 @@ library = 'D:\Music'             # finished albums land here: <library>/<artist>
 # eject = "always"                 # always | success (tray stays shut when something needs attention) | never
 # beep = true                      # 1 beep = fine, 3 low beeps = check ATTENTION.log
 # timeout_minutes = 180            # give up on a badly scratched disc after this long
-# output = "console"               # console: cyanrip prints to this terminal. "capture": ripflow saves its
-#                                  # output (cyanrip-console.txt) and logs its progress - but cyanrip 0.9.3
-#                                  # on Windows then wrote only empty (0 byte) files on at least one disc
-# progress_seconds = 20            # capture only: how often cyanrip's progress line is repeated in the log
+# output = "file"                  # where cyanrip's output goes. "file": cyanrip-console.txt, progress
+#                                  # repeated in the log. "console": this terminal (cyanrip rips much slower).
+#                                  # "capture": through a pipe - cyanrip 0.9.3 on Windows then wrote only
+#                                  # empty (0 byte) files on at least one disc
+# progress_seconds = 20            # file/capture: how often cyanrip's progress line is repeated in the log
 # Full cyanrip argument list, if you want to tune it ({drive}/{offset} are filled in):
 # (-N: no metadata lookup, ripflow does it. Do not add -K: files then lack the disc's ISRC tags.)
 # args = ["-d", "{drive}", "-s", "{offset}", "-N", "-o", "flac", "-D", "rip"]
