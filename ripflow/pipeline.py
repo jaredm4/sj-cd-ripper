@@ -458,6 +458,11 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                 return _finish(cfg, out, dry_run)
             for d, m in media.items():
                 albums[d] = build_album(rel, m, cfg["musicbrainz"])
+                # as identify() did for the first disc: the same punctuation, and the release
+                # group's genres (looked up once)
+                if cfg["tags"]["ascii_punctuation"]:
+                    ascii_punctuation(albums[d])
+                albums[d].genres = list(album.genres)
                 if album.title != albums[d].title:                  # d = drop comment, kept for all
                     albums[d] = dataclasses.replace(albums[d], title=album.title)
             say(f"  discs in this folder: {', '.join(map(str, discs_here))} of {disc_total}, all from this release")
