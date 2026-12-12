@@ -27,7 +27,11 @@ DEFAULTS: dict = {
         # dropped at tagging time and replaced by rsgain's.
         "args": ["-d", "{drive}", "-s", "{offset}", "-N", "-o", "flac", "-D", "rip"],
         "timeout_minutes": 180,
-        "progress_seconds": 20,  # how often to repeat cyanrip's progress line in the log (0 = track changes only)
+        # console: cyanrip prints straight to this terminal (its progress shows there). capture:
+        # ripflow reads its output, saves it as cyanrip-console.txt and repeats its progress in
+        # the log - but cyanrip 0.9.3 on Windows then wrote only empty files on at least one disc
+        "output": "console",
+        "progress_seconds": 20,  # capture only: how often to repeat cyanrip's progress line in the log (0 = track changes only)
         "poll_seconds": 5,
         "eject": "always",      # always | success | never
         "beep": True,           # Windows only: 1 beep = fine, 3 = needs attention

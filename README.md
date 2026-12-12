@@ -128,6 +128,11 @@ and 60 s. Only after that does ripflow give up on it. Change this under `[networ
 1. **Rip**: cyanrip reads with full cd-paranoia checking and computes AccurateRip v1/v2
    checksums. If cyanrip itself reports the disc as not found, ripflow looks the disc up in the
    AccurateRip database directly and compares cyanrip's checksums.
+   cyanrip prints straight to the terminal ripflow runs in, so its own progress shows there
+   (`[rip] output = "console"`). With `output = "capture"` ripflow saves cyanrip's output as
+   `cyanrip-console.txt` and repeats its progress in the log, but on Windows cyanrip 0.9.3 then
+   wrote only empty (0 byte) files for at least one disc while reporting every track as ripped.
+   Empty files after a rip are reported as a failed rip.
    VERIFIED (all tracks match), UNVERIFIED (disc not in the database), SUSPECT (a track mismatched).
 2. **Files** (fresh rips and existing FLACs): every FLAC is fully decoded; decoded sample count is
    compared with the header (catches truncation), decoder errors are captured, and the MD5 of

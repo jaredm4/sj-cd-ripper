@@ -217,6 +217,24 @@ def _run_with_progress(cmd: list[str], cwd: Path, console: Path, timeout: float,
         killer.cancel()
 
 
+def _run_in_console(cmd: list[str], cwd: Path, timeout: float) -> tuple[int, bool]:
+    """Run cyanrip in this console, its output going straight to the screen. Its own
+    progress shows there, and its log file (rip/*.log) is what ripflow reads afterwards."""
+    proc = subprocess.Popen(cmd, cwd=cwd)
+    try:
+        return proc.wait(timeout=timeout), False
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.wait(), True
+    except KeyboardInterrupt:
+        # cyanrip got the Ctrl+C too: let it close its files cleanly
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        raise
+
+
 def rip_disc(cfg: dict, drive: str) -> RipResult:
     r = cfg["rip"]
     exe = shutil.which(cfg["tools"]["cyanrip"])
@@ -239,7 +257,14 @@ def rip_disc(cfg: dict, drive: str) -> RipResult:
     cmd = [exe, *args]
     log.info("ripping %s: %s", drive, " ".join(cmd))
     console = folder / "cyanrip-console.txt"
-    code, timed_out = _run_with_progress(cmd, folder, console, r["timeout_minutes"] * 60, r["progress_seconds"])
+    if r.get("output", "console") == "capture":
+        code, timed_out = _run_with_progress(cmd, folder, console, r["timeout_minutes"] * 60, r["progress_seconds"])
+    else:
+        # cyanrip 0.9.3 on Windows: with its output going into a pipe, every file it wrote came out
+        # empty (0 bytes) although it reported each track as ripped; in a console the same disc
+        # ripped fine. So by default it gets the console.
+        code, timed_out = _run_in_console(cmd, folder, r["timeout_minutes"] * 60)
+        console = folder / "rip"          # its log is there
     if timed_out:
         code, result.message = -1, f"cyanrip timed out after {r['timeout_minutes']} minutes"
     result.files = sorted((p for p in folder.rglob("*") if p.suffix.lower() == ".flac"),
@@ -250,6 +275,11 @@ def rip_disc(cfg: dict, drive: str) -> RipResult:
         result.log_path = logs[0]
         text = logs[0].read_text(encoding="utf-8", errors="replace")
     result.discid, result.tracks, result.status = parse_log(text)
+    empty = [p.name for p in result.files if p.stat().st_size == 0]
+    if empty and code == 0 and not timed_out:
+        code = -1
+        result.message = (f"cyanrip reported success but left {len(empty)} empty file(s) "
+                          f"(e.g. {empty[0]}) - see {result.log_path or folder}")
     if code != 0 or not result.files:
         result.status = "FAILED"
         result.message = result.message or f"cyanrip exited with code {code}; see {console}"
