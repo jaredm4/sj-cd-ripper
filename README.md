@@ -44,7 +44,7 @@ into a library that may be on another machine.
 | `python -m ripflow process <folder> --auto` | Never asks which release to use (see below). |
 | `python -m ripflow process <folder> --ask [--show-art]` | Shows a before/after table of every change and asks first (see below). |
 | `python -m ripflow discids <root> [--dry-run]` | Records the disc IDs found in rip logs (cyanrip, EAC, XLD, ripflow's own) in each album's `ripflow.json` (see below). |
-| `python -m ripflow review <root> [--include-skipped] [--prefer-discid]` | Goes through an existing library album by album with `--ask`, remembering where it got to (see below). |
+| `python -m ripflow review <root> [--ask] [--include-skipped] [--include-completed] [--prefer-discid]` | Goes through an existing library album by album, asking before any change (`--ask`: at every album), remembering where it got to (see below). |
 | `python -m ripflow covers <root> [--dry-run]` | Updates cover art across an existing library (see below). Audio files are not touched. |
 | `python -m ripflow verify <root>` | Whole-library integrity scan (replaces `check_flac.sh`, same TSV idea). |
 
@@ -234,8 +234,15 @@ animated cover wait for your `y`. If MusicBrainz cannot be reached, the album is
 ### Going through a whole library: `review`
 
 `python -m ripflow review <root>` finds every album folder under `<root>` (a library, one
-artist, or one album) and runs `process --ask` on each, one at a time, so you confirm every
-album. An album folder is a folder with FLAC files and no folders with FLAC files below it;
+artist, or one album) and processes each, one at a time, showing what would change and asking
+before anything is written; an album with nothing to change is passed with "No changes needed".
+With `--ask` it stops at every album, unchanged ones too: first an overview of the album as
+MusicBrainz's data will be written (album artist, album and whose title comment it is, date,
+label, catalog number, barcode, genre, the folder, and every track's title - with its artist
+when that isn't the album artist, and its file name when that differs from the title), then the
+table and the usual question, so you can still change the comment (`c`), the cover (`l`, `v`)
+or the release. `y` on an album with nothing to change writes nothing. With
+`--include-skipped` / `--include-completed` those albums are asked about too. An album folder is a folder with FLAC files and no folders with FLAC files below it;
 FLAC files lying in an artist folder next to its album folders are not part of any album and
 are ignored (listed at the start). An album folder that also holds other audio files (`.opus`,
 `.mp3`, `.m4a`...) is left alone and not recorded, so it comes up again once it holds only
@@ -298,8 +305,11 @@ disc is the one with the same disc number (DISCNUMBER); every other disc in the 
 match the release's disc of its number - same number of tracks, and track lengths within
 `max_track_diff_seconds` where MusicBrainz knows them. If one doesn't, the whole album is left
 untouched and the report says which disc and why. A release pasted at the prompt is checked the
-same way. Dynamic range is measured over the whole set
-(`dr.txt`), and rsgain treats the set as one album. Discs kept in their own subfolders
+same way. A set of discs counts as one album for loudness: ALBUM DYNAMIC RANGE is the value
+over every disc's tracks, the same on every disc, as rsgain's album gain is for the folder; each
+disc still gets its own log (`dr-disc1.txt`, `dr-disc2.txt`...) with that disc's value. When a
+rip adds disc 2 to a folder that has disc 1, the set's value is worked out again (from disc 1's
+DYNAMIC RANGE tags) and written to disc 1's files too. Discs kept in their own subfolders
 (`CD1/`, `CD2/`) are processed one subfolder at a time, each matched to the release's disc of its
 number.
 
@@ -456,7 +466,8 @@ moves each album's entry into its `ripflow.json`, after which the old file can b
 ## Dynamic range and ReplayGain
 
 - Dynamic range uses the DR14 method (the one behind the foobar2000 DR Meter). It writes
-  `DYNAMIC RANGE` and `ALBUM DYNAMIC RANGE` (plain numbers) and a `dr.txt` in the album folder.
+  `DYNAMIC RANGE` and `ALBUM DYNAMIC RANGE` (plain numbers) and a `dr.txt` in the album folder
+  (`dr-discN.txt` per disc for a set of several discs, whose album value covers the whole set).
   The log layout is similar to, not identical to, foobar's.
 - ReplayGain runs last: `rsgain easy --output <album folder>` (arguments configurable).
 

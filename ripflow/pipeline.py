@@ -21,7 +21,7 @@ from .config import attention, log
 from .animated import Unavailable as AnimatedUnavailable, animated_cover
 from .cover import (apple_album_id, find_cover, is_animated, local_still_files, migrate_legacy_names, oversized_animation,
                     park_static_webp, settle_still, write_replacing)
-from .dr import measure_album, write_log as write_dr_log
+from .dr import measure_album, measure_track, write_log as write_dr_log
 from .discid import Toc, toc_from_param, toc_from_samples
 from .flacfile import FlacError, FlacInfo, read_info, read_picture, write_tags
 from .musicbrainz import Album, MusicBrainz, build_album, identify, other_discs, release_fits, track_numbers
@@ -715,11 +715,13 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                   f"             https://musicbrainz.org/release/{album.mbid}")
         else:
             print("MusicBrainz: no match" + (" (unreachable)" if ident.offline else ""))
+        if always_ask and album:
+            _print_overview(cfg, album, items, targets, final_dest=dest_dir, title_comment=title_comment,
+                            pinned=pin_local)
         for p in out.problems:
             print(f"Attention: {p}")
         same_embed = cover is not None and embed_state[0]
-        # (with always_ask - `process --ask`, `review --ask` - you are asked anyway)
-        if not always_ask and _nothing_to_change(rows, same_embed, cover):
+        def _no_change() -> Outcome:
             out.decision = "unchanged"
             out.dest = src_dir                 # nothing was filed anywhere
             log.info("No changes needed: %s", out.label)
@@ -744,10 +746,13 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             else:
                 say("\n  No changes needed - nothing was written")
             return _finish(cfg, out, dry_run)
+        # (with always_ask - `process --ask`, `review --ask` - you are asked anyway)
+        nothing = _nothing_to_change(rows, same_embed, cover)
+        if not always_ask and nothing:
+            return _no_change()
         print(changes.render(rows) if rows else "(no changes to tags, names or art)")
         summary = _change_summary(rows, same_embed, cover)
-        if summary:
-            print(f"Changes: {summary}")
+        print(f"Changes: {summary}" if summary else "Changes: none - y writes nothing")
         art_shown = cfg["cover"]["enabled"] and not no_cover
         view = (lambda: _show_art(cfg, src_dir, dest_dir, files, cover, no_cover)) if art_shown else None
         if show_art and view:
@@ -800,6 +805,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             out.decision = "skipped"
             say("\n(skipped at your request - nothing was changed)")
             return _finish(cfg, out, dry_run)
+        if nothing:
+            return _no_change()               # y with nothing to change: nothing is written
         out.decision = "applied"
         say("\n  you confirmed the changes")
         if cfg["cover"]["enabled"] and not no_cover and (not unknown or only_local_art) and dest_dir.is_dir():
@@ -809,12 +816,33 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             animated = make_animated()
 
     # 5. dynamic range (measured now, written with the other tags) --------------
-    dr_rows = None
+    # A set of several discs is one album: ALBUM DYNAMIC RANGE is over every disc's tracks (like
+    # rsgain's album gain over the folder), while each disc keeps a log of its own (dr-discN.txt).
+    dr_rows, other_discs_dr = None, []
     if cfg["dr"]["enabled"]:
         try:
             album_dr, track_drs = measure_album(flacs, pick_decoder(cfg), cfg["verify"]["jobs"])
-            say(f"\n== Dynamic range ==\n  album DR{album_dr}: " + " ".join(f"DR{t.dr}" for t in track_drs))
-            dr_rows = list(zip([t.name for t in targets], track_drs))
+            dr_rows = list(zip([t.name for t in targets], track_drs, [it.disc for it in items]))
+            set_values = [t.dr for t in track_drs]
+            our_discs = {it.disc for it in items}
+            if disc_total > 1:
+                # the set's other discs already in the album folder (a rip of disc 2 joining disc 1)
+                ours = {p.resolve() for p in [*targets, *(it.src for it in items)]}
+                for f in sorted(dest_dir.glob("*.flac")) if dest_dir.is_dir() else []:
+                    if f.resolve() in ours:
+                        continue
+                    info = read_info(f)
+                    if lead_int(info.tag("DISCNUMBER"), 1) in our_discs:
+                        continue                  # an old copy of one of our own tracks
+                    value = lead_int(info.tag("DYNAMIC RANGE"), -1)
+                    if value < 0:
+                        value = measure_track(info, pick_decoder(cfg)).dr
+                    set_values.append(value)
+                    other_discs_dr.append((f, info))
+                album_dr = int(round(sum(set_values) / len(set_values)))
+            say(f"\n== Dynamic range ==\n  album DR{album_dr}"
+                + (f" (all {len(set_values)} tracks of the set)" if other_discs_dr else "")
+                + ": " + " ".join(f"DR{t.dr}" for t in track_drs))
             if cfg["dr"]["write_tags"]:
                 for it, t in zip(items, track_drs):
                     it.tags = dict(it.tags if it.tags is not None else it.info.tags)
@@ -868,9 +896,23 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         say("  animated cover.webp brought along from the source folder")
     if cover:
         say(f"  still cover {settle_still(dest_dir, cfg, cover.jpeg)}")
+    if dr_rows and cfg["dr"]["write_tags"]:
+        # the set's other discs get the set's album value too
+        for f, info in other_discs_dr:
+            if info.tag("ALBUM DYNAMIC RANGE") != str(album_dr):
+                write_tags(f, {**info.tags, "ALBUM DYNAMIC RANGE": [str(album_dr)]})
     if dr_rows and cfg["dr"]["write_log"]:
-        write_dr_log(dest_dir / (f"dr-disc{disc}.txt" if lone_disc else "dr.txt"),
-                     artist, title, album_dr, dr_rows)
+        if disc_total > 1:
+            # one log per disc, each with that disc's own value
+            for d in sorted({dd for _, _, dd in dr_rows}):
+                rows = [(n, t) for n, t, dd in dr_rows if dd == d]
+                write_dr_log(dest_dir / f"dr-disc{d}.txt", artist, title,
+                             int(round(sum(t.dr for _, t in rows) / len(rows))), rows)
+            old = dest_dir / "dr.txt"             # a whole-set log from before: replaced by these
+            if old.is_file():
+                old.unlink()
+        else:
+            write_dr_log(dest_dir / "dr.txt", artist, title, album_dr, [(n, t) for n, t, _ in dr_rows])
 
     # 7. ReplayGain (rsgain scans the whole album folder and writes its own tags) ---
     if cfg["rsgain"]["enabled"]:
@@ -965,6 +1007,7 @@ def _settle_stage(cfg, out, src_dir: Path, stage_dir: Path, final_dir: Path, mov
         still = cfg["cover"]["animated_still_name"].lower()
         kinds = [g.lower() for g in GENERATED + ((GENERATED_COVERS + [still]) if covers_managed else [])]
         stills = {"cover.jpg", still, "cover orig.jpg"}
+        drlog = lambda n: n == "dr.txt" or fnmatch.fnmatchcase(n, "dr-disc*.txt")
         made = {q.name.lower() for q in stage_dir.iterdir()}
         drop = set(dropped_files(cfg, src_dir))
         for f in list(src_dir.iterdir()):
@@ -974,7 +1017,7 @@ def _settle_stage(cfg, out, src_dir: Path, stage_dir: Path, final_dir: Path, mov
             if f in dropped_plain or f in drop:
                 f.unlink()                    # [files] drop, or plain lyrics now hidden
             elif any(fnmatch.fnmatchcase(n, g) for g in kinds):
-                if n in made or (n in stills and stills & made):
+                if n in made or (n in stills and stills & made) or (drlog(n) and any(map(drlog, made))):
                     f.unlink()
                 else:
                     shutil.move(str(f), str(stage_dir / f.name))
@@ -1206,6 +1249,37 @@ def _nothing_to_change(rows, same_embed: bool, cover) -> bool:
 _KIND = {"cover image": "cover image", "embedded art": "embedded art", "cover files": "cover file names",
          "animated cover": "animated cover", "dynamic range": "dynamic range", "ReplayGain": "ReplayGain",
          "lyrics": "lyrics", "extra file": "extra file names", "dropped file": "dropped files"}
+
+
+def _print_overview(cfg, album, items, targets, *, final_dest, title_comment, pinned) -> None:
+    """What the album will look like, from MusicBrainz's data as ripflow writes it: album artist,
+    album, release facts and the tracks - each track's title (and artist when it isn't the album
+    artist), plus its file name when that differs from the title (ASCII names, sanitised
+    characters). Shown before the --ask table so you can check it even when nothing changes."""
+    lib = Path(cfg["paths"]["library"])
+    try:
+        where = "<library>" + os.sep + str(Path(final_dest).relative_to(lib))
+    except ValueError:
+        where = str(final_dest)
+    first = items[0].tags if items and items[0].tags is not None else {}
+    one = lambda k: ", ".join(first.get(k, [])) or "-"
+    suffix = _suffix_of(album)
+    print(f"Album artist: {one('ALBUMARTIST')}\nAlbum:        {one('ALBUM')}"
+          + (f"   (comment {suffix}: {'yours' if title_comment is not None else 'from MusicBrainz'})" if suffix else ""))
+    facts = [f"{k.title().replace('_', ' ')} {one(t)}" for k, t in
+             (("date", "DATE"), ("label", "LABEL"), ("catalog", "CATALOGNUMBER"), ("barcode", "BARCODE"),
+              ("genre", "GENRE"), ("type", "RELEASETYPE")) if one(t) != "-"]
+    print("              " + " | ".join(facts))
+    print(f"Folder:       {where}" + ("\nCover:        the local file (your choice)" if pinned else ""))
+    album_artist = one("ALBUMARTIST")
+    print("Tracks:")
+    for it, tgt in zip(items, targets):
+        t = it.tags if it.tags is not None else it.info.tags
+        title, artist = ", ".join(t.get("TITLE", [])), ", ".join(t.get("ARTIST", []))
+        num = f"{it.disc}-{it.track:02d}" if album.disc_total > 1 else f"{it.track:02d}"
+        print(f"  {num:>5}  {title}" + (f"  -- {artist}" if artist and artist != album_artist else ""))
+        if not tgt.stem.endswith(f" {title}"):
+            print(f"         file: {tgt.name}")
 
 
 def _change_summary(rows, same_embed: bool, cover) -> str:

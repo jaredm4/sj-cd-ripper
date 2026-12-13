@@ -57,7 +57,7 @@ def _record(folder: Path, entry: dict) -> None:
 def review(cfg: dict, root: Path, *, move: bool = False, include_skipped: bool = False,
            include_completed: bool = False, limit: int = 0,
            no_cover: bool = False, ignore_local_art: bool = False, only_local_art: bool = False,
-           show_art: bool = False, prefer_discid: bool = False) -> int:
+           show_art: bool = False, prefer_discid: bool = False, ask: bool = False) -> int:
     root = Path(root)
     if not root.is_dir():
         raise SystemExit(f"not a folder: {root}")
@@ -84,7 +84,7 @@ def review(cfg: dict, root: Path, *, move: bool = False, include_skipped: bool =
             print(f"\n{'=' * 78}\n[{n}/{len(todo)}] {d.relative_to(root) if d != root else d}")
             outcomes = process_folder(cfg, d, move=move, no_cover=no_cover, ignore_local_art=ignore_local_art,
                                       only_local_art=only_local_art, chooser=ask_release, confirm=True,
-                                      show_art=show_art, prefer_discid=prefer_discid)
+                                      show_art=show_art, prefer_discid=prefer_discid, always_ask=ask)
             for o in outcomes:
                 if o.decision:
                     entry = {"result": o.decision, "date": albumstate.today(), "release": o.release}

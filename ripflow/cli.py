@@ -69,6 +69,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--include-completed", action="store_true",
                    help="also go through albums an earlier review applied or found unchanged")
     p.add_argument("--limit", type=int, default=0, help="stop after N albums (for a test)")
+    p.add_argument("--ask", action="store_true",
+                   help="stop at every album, even one with nothing to change, with an overview of "
+                        "its MusicBrainz data and the usual question (y with nothing to change writes nothing)")
     _art_options(p)
 
     p = sub.add_parser("covers", help="update cover art across an existing library (animated covers, "
@@ -119,7 +122,8 @@ def main(argv: list[str] | None = None) -> int:
         return review(cfg, a.root, move=a.move, include_skipped=a.include_skipped,
                       include_completed=a.include_completed, limit=a.limit,
                       no_cover=a.no_cover, ignore_local_art=a.ignore_local_art,
-                      only_local_art=a.only_local_art, show_art=a.show_art, prefer_discid=a.prefer_discid)
+                      only_local_art=a.only_local_art, show_art=a.show_art, prefer_discid=a.prefer_discid,
+                  ask=a.ask)
     from . import watch
     if a.cmd == "watch":
         watch.watch(cfg)
