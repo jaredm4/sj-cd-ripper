@@ -57,6 +57,13 @@ class Item:
     disc: int = 1
 
 
+def _carry_tags(items, wanted) -> None:
+    """Tags the retag would drop (ReplayGain; DR when not in [tags] keep) stay on the tracks."""
+    for it in items:
+        if it.tags is not None:
+            it.tags = {**it.tags, **{k: v for k, v in it.info.tags.items() if wanted(k)}}
+
+
 def _kept(cfg: dict, info: FlacInfo) -> dict[str, list[str]]:
     """Existing tags allowed to survive a retag ([tags] keep; a trailing * matches a prefix)."""
     keep = [k.upper() for k in cfg["tags"]["keep"]]
@@ -236,12 +243,16 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
                    forced_release: str | None = None, rip: RipResult | None = None,
                    no_cover: bool = False, ignore_local_art: bool = False, only_local_art: bool = False,
                    chooser=None, confirm: bool = False, show_art: bool = False,
-                   prefer_discid: bool = False, always_ask: bool = False) -> list[Outcome]:
+                   prefer_discid: bool = False, always_ask: bool = False, measured: str = "default") -> list[Outcome]:
     """Process every album found under `folder`. One album = one directory (+ disc number).
 
     confirm (process --ask, review): before changing anything, show a before/after table and
     ask y (go ahead), n (wrong release: pick another) or s (skip the album; Outcome.decision
-    says which). show_art: also open a before/after picture of the cover art."""
+    says which). show_art: also open a before/after picture of the cover art.
+
+    measured (dynamic range / ReplayGain): "default" measures them on every run; "keep" leaves
+    them alone on an existing album whose tracks all have the tags; "force" measures them again
+    even then (review --rescan)."""
     folder = Path(folder)
     if cfg["paths"]["library"] is None:
         raise SystemExit("set [paths] library in ripflow.toml first")
@@ -281,7 +292,7 @@ def process_folder(cfg: dict, folder: Path, *, move: bool = False, dry_run: bool
     return outcomes + [_process_album(cfg, mb, g, infos, move=move, dry_run=dry_run, forced_release=forced_release,
                            rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
                            only_local_art=only_local_art, chooser=chooser, confirm=confirm, always_ask=always_ask,
-                           show_art=show_art, prefer_discid=prefer_discid)
+                           show_art=show_art, prefer_discid=prefer_discid, measured=measured)
             for key, g in groups.items()]
 
 
@@ -304,7 +315,7 @@ def _folder_comment(folder: str, title: str) -> str:
 def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip, no_cover,
                    ignore_local_art=False, only_local_art=False, chooser=None, confirm=False,
                    show_art=False, repick=False, checks=None, turned_down="", prefer_discid=False,
-                   ndiscs=None, title_comment=None, always_ask=False, pin_local=False) -> Outcome:
+                   ndiscs=None, title_comment=None, always_ask=False, pin_local=False, measured="default") -> Outcome:
     src_dir = files[0].parent
     out = Outcome(source=src_dir)
     say = out.report.append
@@ -578,7 +589,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                 return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
                                       rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
                                       only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm,
-                                      always_ask=always_ask, show_art=show_art, checks=checks,
+                                      always_ask=always_ask, measured=measured, show_art=show_art, checks=checks,
                                       prefer_discid=prefer_discid, ndiscs=ndiscs,
                                       title_comment=changes.ask_comment(album.bare_title, _suffix_of(album), hint))
         out.problems.append(problem)
@@ -700,11 +711,20 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         if lyric_plan.memory:
             learned["lyrics"] = lyric_plan.memory
 
+    # Dynamic range / ReplayGain already on every track of an existing album: kept, not measured again
+    # (review without --rescan). A fresh rip always measures.
+    tagged = lambda *keys: bool(items) and all(it.info.tag(k) for it in items for k in keys)
+    keep_dr = (measured == "keep" and rip is None and cfg["dr"]["enabled"]
+               and tagged("DYNAMIC RANGE", "ALBUM DYNAMIC RANGE"))
+    keep_rg = (measured == "keep" and rip is None and cfg["rsgain"]["enabled"]
+               and tagged("REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_GAIN"))
+
     # --ask: show everything that is about to change and wait for your answer ---------
     if ask_now:
         embed_state = _embed_check(files, cover)
         rows = _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, cover,
-                            renamed + ([parked] if parked else []), anim_plan, no_cover, embed_state)
+                            renamed + ([parked] if parked else []), anim_plan, no_cover, embed_state,
+                            measured=measured, keep_dr=keep_dr, keep_rg=keep_rg)
         if lyric_plan:
             rows.append(("lyrics", lyric_plan.before, lyric_plan.after))
         print(f"\n== Proposed changes: {out.label} ==")
@@ -772,7 +792,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                                   forced_release=album.mbid if album else forced_release,
                                   rip=rip, no_cover=no_cover, ignore_local_art=False,
                                   only_local_art=True, pin_local=True, chooser=chooser, confirm=confirm,
-                                  always_ask=always_ask, show_art=show_art, checks=checks,
+                                  always_ask=always_ask, measured=measured, show_art=show_art, checks=checks,
                                   prefer_discid=prefer_discid, ndiscs=ndiscs, title_comment=title_comment)
         if answer == "c":
             # the same release again, with the title comment you type (blank = none): new table,
@@ -780,14 +800,14 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             hint = _folder_comment(src_dir.name, album.title)
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
                                   rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                  only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask,
+                                  only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask, measured=measured,
                                   show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
                                   title_comment=changes.ask_comment(album.bare_title, _suffix_of(album), hint))
         if answer.startswith("id:"):
             # the release you pasted, used like --release: no search for others
             return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=answer[3:],
                                   rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                  only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask,
+                                  only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask, measured=measured,
                                   show_art=show_art, checks=checks, prefer_discid=prefer_discid, ndiscs=ndiscs,
                                   turned_down=album.mbid if album else "(no match)")
         if answer == "n":
@@ -797,7 +817,7 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             else:
                 return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=None,
                                       rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
-                                      only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask,
+                                      only_local_art=only_local_art, pin_local=pin_local, chooser=chooser, confirm=confirm, always_ask=always_ask, measured=measured,
                                       show_art=show_art, repick=True, checks=checks, prefer_discid=prefer_discid,
                                       ndiscs=ndiscs,
                                       turned_down=album.mbid if album else "(no match)")
@@ -819,7 +839,10 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     # A set of several discs is one album: ALBUM DYNAMIC RANGE is over every disc's tracks (like
     # rsgain's album gain over the folder), while each disc keeps a log of its own (dr-discN.txt).
     dr_rows, other_discs_dr = None, []
-    if cfg["dr"]["enabled"]:
+    if keep_dr:
+        say("\n== Dynamic range ==\n  tags kept, not measured again (review --rescan measures them again)")
+        _carry_tags(items, lambda k: k in changes.MEASURED)
+    elif cfg["dr"]["enabled"]:
         try:
             album_dr, track_drs = measure_album(flacs, pick_decoder(cfg), cfg["verify"]["jobs"])
             dr_rows = list(zip([t.name for t in targets], track_drs, [it.disc for it in items]))
@@ -914,8 +937,17 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         else:
             write_dr_log(dest_dir / "dr.txt", artist, title, album_dr, [(n, t) for n, t, _ in dr_rows])
 
+    if keep_dr and cfg["dr"]["write_log"] and not moving:
+        for f in sorted(src_dir.iterdir()):
+            if (f.name == "dr.txt" or fnmatch.fnmatchcase(f.name, "dr-disc*.txt")) and f.is_file() \
+                    and not (dest_dir / f.name).exists():
+                shutil.copy2(f, dest_dir / f.name)
+
     # 7. ReplayGain (rsgain scans the whole album folder and writes its own tags) ---
-    if cfg["rsgain"]["enabled"]:
+    if keep_rg:
+        say("\n== ReplayGain ==\n  tags kept, rsgain not run (review --rescan runs it again)")
+        _carry_tags(items, lambda k: k.startswith("REPLAYGAIN_"))
+    elif cfg["rsgain"]["enabled"]:
         exe = shutil.which(cfg["tools"]["rsgain"])
         if not exe:
             out.problems.append("rsgain not found - ReplayGain tags not written (set [tools] rsgain)")
@@ -1190,7 +1222,8 @@ def _looks_same(a: bytes, b: bytes, w: int, h: int) -> bool:
 
 
 def _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, cover, cover_renames,
-                 anim_plan, no_cover, embed_state=(True, "")) -> list[tuple[str, str, str]]:
+                 anim_plan, no_cover, embed_state=(True, ""), measured="default", keep_dr=False,
+                 keep_rg=False) -> list[tuple[str, str, str]]:
     """What --ask shows: (what, before, after) for everything this run is about to change."""
     rows: list[tuple[str, str, str]] = []
     if _same(src_dir, dest_dir):
@@ -1233,10 +1266,14 @@ def _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, co
                      or (dest_dir / "cover.webp").exists() else changes.NONE, anim_plan))
     if cfg["dr"]["enabled"]:
         old_dr = items[0].info.tag("ALBUM DYNAMIC RANGE") if items else ""
-        rows.append(("dynamic range", f"DR{old_dr}" if old_dr else changes.NONE, "measured after you confirm"))
+        rows.append(("dynamic range", f"DR{old_dr}" if old_dr else changes.NONE,
+                     changes.TAGS_KEPT if keep_dr else "measured again after you confirm"
+                     if old_dr and measured == "force" else "measured after you confirm"))
     if cfg["rsgain"]["enabled"]:
         old_rg = items[0].info.tag("REPLAYGAIN_ALBUM_GAIN") if items else ""
-        rows.append(("ReplayGain", old_rg or changes.NONE, "rsgain runs after you confirm"))
+        rows.append(("ReplayGain", old_rg or changes.NONE,
+                     changes.TAGS_KEPT if keep_rg else "rsgain runs again after you confirm"
+                     if old_rg and measured == "force" else "rsgain runs after you confirm"))
     return rows
 
 
@@ -1317,7 +1354,7 @@ def _row_unchanged(row, same_embed: bool, cover) -> bool:
         if what == "animated cover":
             return not after.startswith(("looked for", "made again"))
         if what in ("dynamic range", "ReplayGain"):
-            return before != changes.NONE
+            return before != changes.NONE and " again " not in after      # "again" = review --rescan
         if what == "lyrics":
             return after == "unchanged"
         return False                       # renamed files, tags, cover file renames

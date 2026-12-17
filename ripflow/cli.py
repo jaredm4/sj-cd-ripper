@@ -72,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ask", action="store_true",
                    help="stop at every album, even one with nothing to change, with an overview of "
                         "its MusicBrainz data and the usual question (y with nothing to change writes nothing)")
+    p.add_argument("--rescan", action="store_true",
+                   help="measure dynamic range and run rsgain again even where the tracks already have "
+                        "those tags (default: keep them)")
     _art_options(p)
 
     p = sub.add_parser("covers", help="update cover art across an existing library (animated covers, "
@@ -123,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
                       include_completed=a.include_completed, limit=a.limit,
                       no_cover=a.no_cover, ignore_local_art=a.ignore_local_art,
                       only_local_art=a.only_local_art, show_art=a.show_art, prefer_discid=a.prefer_discid,
-                  ask=a.ask)
+                      ask=a.ask, rescan=a.rescan)
     from . import watch
     if a.cmd == "watch":
         watch.watch(cfg)

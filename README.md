@@ -44,7 +44,7 @@ into a library that may be on another machine.
 | `python -m ripflow process <folder> --auto` | Never asks which release to use (see below). |
 | `python -m ripflow process <folder> --ask [--show-art]` | Shows a before/after table of every change and asks first (see below). |
 | `python -m ripflow discids <root> [--dry-run]` | Records the disc IDs found in rip logs (cyanrip, EAC, XLD, ripflow's own) in each album's `ripflow.json` (see below). |
-| `python -m ripflow review <root> [--ask] [--include-skipped] [--include-completed] [--prefer-discid]` | Goes through an existing library album by album, asking before any change (`--ask`: at every album), remembering where it got to (see below). |
+| `python -m ripflow review <root> [--ask] [--rescan] [--include-skipped] [--include-completed] [--prefer-discid]` | Goes through an existing library album by album, asking before any change (`--ask`: at every album), remembering where it got to (see below). |
 | `python -m ripflow covers <root> [--dry-run]` | Updates cover art across an existing library (see below). Audio files are not touched. |
 | `python -m ripflow verify <root>` | Whole-library integrity scan (replaces `check_flac.sh`, same TSV idea). |
 
@@ -470,6 +470,12 @@ moves each album's entry into its `ripflow.json`, after which the old file can b
   (`dr-discN.txt` per disc for a set of several discs, whose album value covers the whole set).
   The log layout is similar to, not identical to, foobar's.
 - ReplayGain runs last: `rsgain easy --output <album folder>` (arguments configurable).
+- `review` does not measure again what an album already has: when every track has the dynamic range
+  tags (and, separately, the ReplayGain tags), they are kept as they are and the before/after table
+  says `Tags kept`; a missing set says `measured after you confirm` / `rsgain runs after you confirm`.
+  `review --rescan` measures dynamic range and runs rsgain again regardless (the table then says
+  "again", and an album with nothing else to change is no longer passed over). `process` and
+  `watch` always measure.
 
 ## Cover art
 

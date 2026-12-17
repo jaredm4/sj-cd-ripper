@@ -25,6 +25,7 @@ ORDER = ("ALBUM", "ALBUMARTIST", "ARTIST", "TITLE", "DATE", "ORIGINALDATE", "ORI
          "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS")
 # Written again after you confirm, by measuring: shown as their own rows, not as tag changes.
 MEASURED = ("DYNAMIC RANGE", "ALBUM DYNAMIC RANGE")
+TAGS_KEPT = "Tags kept"
 
 
 def _measured(key: str) -> bool:
