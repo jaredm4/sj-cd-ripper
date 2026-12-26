@@ -8,7 +8,12 @@ an ID computed from the files' lengths comes out wrong. ripflow.json keeps it pe
                     "from": "rip.log", "recorded": "2026-11-25"}}
 
 "mcn" is the barcode the disc itself carries (only when the rip log shows one; never one taken
-from MusicBrainz). Read here: cyanrip logs (rip.log, rip-disc2.log...), ripflow's discid.txt and
+from MusicBrainz). A disc that did not rip cleanly also carries "rip_issues" (which review warns
+about); a later clean rip of the same disc drops it:
+
+    "rip_issues": {"status": "SUSPECT", "tracks": {"3": "mismatch"}, "date": "2026-11-25"}
+
+Read here: cyanrip logs (rip.log, rip-disc2.log...), ripflow's discid.txt and
 reports, and EAC / XLD logs (their "TOC of the extracted CD" table).
 """
 from __future__ import annotations
@@ -22,6 +27,7 @@ from .discid import Toc, toc_from_param
 SECTOR = 588                 # samples per CD sector (2352 bytes / 4)
 DATA_GAP = 11250             # an Enhanced CD's data session starts ~11400 sectors after the audio
 KEY = "discs"
+ISSUES = "rip_issues"
 
 
 @dataclass
@@ -154,6 +160,70 @@ def stored(memory: dict, disc: int) -> dict | None:
     return e if isinstance(e, dict) and e.get("discid") else None
 
 
+def rip_issues(status: str, tracks: list, bad_files: dict[int, str], message: str, today: str) -> dict | None:
+    """What to remember about a rip that needs a look, or None if it was clean. tracks: the rip's
+    per-track AccurateRip results; bad_files: {track: status} of files failing the integrity check."""
+    if status == "VERIFIED" and not bad_files:
+        return None
+    # "unverified" tracks count only when that is the verdict on the disc: a FAILED rip skips
+    # ripflow's own AccurateRip lookup, so its other tracks were never really checked
+    states = ("failed", "mismatch", "unverified") if status == "UNVERIFIED" else ("failed", "mismatch")
+    bad = {t.number: t.state for t in tracks if t.state in states}
+    bad.update({n: f"integrity {s}" for n, s in bad_files.items()})
+    issues = {"status": "INTEGRITY" if status == "VERIFIED" else status,
+              "tracks": {str(n): bad[n] for n in sorted(bad)}, "date": today}
+    if status in ("FAILED", "UNKNOWN") and message:
+        issues["reason"] = message[:200]
+    return issues
+
+
+def carry_issues(discs: dict, source: dict, only_disc: int | None = None) -> dict:
+    """`discs` with the rip issues recorded in the source folder's memory added. only_disc: the
+    source holds just this disc, so its note belongs there (a rip that stopped early was noted
+    as disc 1, before the disc number was known)."""
+    out = dict(discs)
+    for n, e in (source.get(KEY) or {}).items():
+        if isinstance(e, dict) and e.get(ISSUES):
+            to = str(only_disc) if only_disc else n
+            out[to] = {**(out.get(to) or {}), ISSUES: e[ISSUES]}
+    return out
+
+
+def _ranges(numbers: list[int]) -> str:
+    """[1, 2, 3, 7] -> "1-3, 7"."""
+    runs: list[list[int]] = []
+    for n in sorted(numbers):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+
+_SAID = {"UNVERIFIED": "unverified (not in AccurateRip)", "SUSPECT": "suspect (AccurateRip mismatch)",
+         "FAILED": "failed", "UNKNOWN": "unknown (AccurateRip results unreadable)",
+         "INTEGRITY": "damaged (integrity check)"}
+
+
+def issue_lines(memory: dict) -> list[str]:
+    """One or more plain lines per disc that has rip issues noted; empty if none."""
+    lines = []
+    for n, e in sorted((memory.get(KEY) or {}).items()):
+        issues = e.get(ISSUES) if isinstance(e, dict) else None
+        if not issues:
+            continue
+        status = str(issues.get("status", ""))
+        lines.append(f"Disc {n} was noted as {_SAID.get(status, status.lower() or 'having rip problems')}"
+                     + (f" when ripped on {issues['date']}" if issues.get("date") else ""))
+        by_state: dict[str, list[int]] = {}
+        for track, state in (issues.get("tracks") or {}).items():
+            by_state.setdefault(state, []).append(int(track))
+        lines += [f"  {state}: track(s) {_ranges(t)}" for state, t in by_state.items()]
+        if issues.get("reason"):
+            lines.append(f"  {issues['reason']}")
+    return lines
+
+
 _PRIORITY = {"rip": 0, "discid.txt": 1, "ripflow-report": 2}
 
 
@@ -199,7 +269,8 @@ def record_library(root: Path, dry_run: bool = False) -> int:
                 tally["log does not match the files"] += 1
                 lines.append(f"  {d.source}: {d.toc.discid} does not match the files here - skipped")
                 continue
-            have = record.get(str(n))
+            old = record.get(str(n)) or {}
+            have = old if old.get("discid") else None     # an entry may hold only rip issues
             if n in done:
                 continue                      # another log for a disc already handled
             done.add(n)
@@ -212,7 +283,7 @@ def record_library(root: Path, dry_run: bool = False) -> int:
                 lines.append(f"  disc {n}: {d.source} says {d.toc.discid}, ripflow.json has "
                              f"{have.get('discid')} (from {have.get('from', '?')}) - kept that")
                 continue
-            record[str(n)] = d.entry(albumstate.today())
+            record[str(n)] = {**old, **d.entry(albumstate.today())}
             tally["recorded"] += 1
             lines.append(f"  disc {n}: {d.toc.discid} from {d.source}" + (f", barcode {d.mcn}" if d.mcn else "")
                          + (" (would record)" if dry_run else ""))

@@ -331,6 +331,18 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             + (f"  missing {c.missing_seconds:.3f}s" if c.status == "TRUNCATED" else ""))
         if not c.ok:
             out.problems.append(f"integrity {c.status}: {c.path.name}")
+    # a rip that needs a look is noted in ripflow.json for `review` to warn about. Right away in
+    # the staging folder, so the note survives if the album is not filed; again with the album below
+    issues = None
+    if rip:
+        bad_files = {lead_int(infos[c.path].tag("TRACKNUMBER") if infos.get(c.path) else c.path.name,
+                              lead_int(c.path.name)): c.status for c in checks if not c.ok}
+        issues = disclog.rip_issues(rip.status, rip.tracks, bad_files, rip.message, albumstate.today())
+        if issues and not dry_run:
+            try:
+                albumstate.update(src_dir, **{disclog.KEY: {"1": {disclog.ISSUES: issues}}})
+            except OSError as e:
+                log.warning("could not note the rip issues in %s: %s", src_dir, e)
     if any(infos[p] is None for p in files):
         out.problems.append("unreadable FLAC file(s) - album left untouched")
         return _finish(cfg, out, dry_run)
@@ -605,7 +617,8 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     product = dict(barcode=album.barcode if album else flacs[0].tag("BARCODE", "UPC"),
                    edition_note=album.disambiguation if album else "")
     # album memory (ripflow.json): the destination's own, or the source's when it has none yet
-    memory = albumstate.load(dest_dir) or albumstate.load(src_dir)
+    # (a rip's staging folder holds only the note above, which is added again below)
+    memory = albumstate.load(dest_dir) or ({} if rip else albumstate.load(src_dir))
     learned: dict = {}
     # you chose the album's own cover file before (l): only that, and no animated cover from
     # Apple Music, whose match gave the wrong artwork (--ignore-local-art looks online again)
@@ -973,6 +986,11 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     elif (src_dir / "discid.txt").is_file() and move and not _same(src_dir, dest_dir):
         (src_dir / "discid.txt").unlink()
     # a ripped disc: its disc ID, exact TOC and the disc's own barcode, for later `process` runs
+    discs = dict(memory.get(disclog.KEY) or {})
+    if not rip:
+        discs = disclog.carry_issues(discs, albumstate.load(src_dir), disc if len(discs_here) == 1 else None)
+        if discs != (memory.get(disclog.KEY) or {}):
+            learned[disclog.KEY] = discs
     if rip and rip.discid and rip.log_path and rip.log_path.is_file():
         rtoc, logged, mcn = disclog.from_cyanrip(disclog.read_text(rip.log_path))
         if rtoc and rtoc.discid == rip.discid:
@@ -980,10 +998,22 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                                     disc, mcn).entry(albumstate.today())
         else:
             entry = {"discid": rip.discid, "from": "rip", "recorded": albumstate.today()}
-        learned[disclog.KEY] = {**(memory.get(disclog.KEY) or {}), str(disc or 1): entry}
+        discs[str(disc or 1)] = entry
+        learned[disclog.KEY] = discs
     elif learned_disc and not disclog.stored(memory, learned_disc[0]):
         # read from the folder's rip log this time: record it for next time
-        learned[disclog.KEY] = {**(memory.get(disclog.KEY) or {}), str(learned_disc[0]): learned_disc[1]}
+        n = str(learned_disc[0])
+        discs[n] = {**(discs.get(n) or {}), **learned_disc[1]}
+        learned[disclog.KEY] = discs
+    if rip:
+        # this rip's verdict replaces whatever an earlier rip of the disc noted
+        n = str(disc or 1)
+        entry = {k: v for k, v in (discs.get(n) or {}).items() if k != disclog.ISSUES}
+        if issues:
+            entry[disclog.ISSUES] = issues
+        if entry or n in discs:
+            discs[n] = entry
+            learned[disclog.KEY] = discs
     # a title comment you chose stays with the album for this release
     if album and title_comment is not None and not rip:
         learned[TITLE_COMMENT] = {"text": title_comment, "release": album.mbid}

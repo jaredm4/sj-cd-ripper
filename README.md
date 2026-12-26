@@ -53,6 +53,10 @@ into a library that may be on another machine.
 - Tray opens = finished, swap discs. With `eject = "success"` the tray stays shut when
   something needs a look.
 - One beep = clean, three low beeps = an entry was added to `logs/ATTENTION.log`.
+- A disc that did not rip cleanly (unverified, AccurateRip mismatch, failed, or a damaged file)
+  is also noted in the album's `ripflow.json`, with the tracks concerned (`"rip_issues"` under
+  `"discs"`). `review` warns about it before looking anything up and asks whether to proceed;
+  answering no leaves the album to come up again. A later clean rip of the disc removes the note.
 - `logs/ATTENTION.log` has one line per problem; `logs/reports/` has a full report per album
   (integrity, AccurateRip per track, every MusicBrainz candidate and which one won, cover source).
   The same report is saved in the album folder as `ripflow-report.log` (`ripflow-report-disc2.log`

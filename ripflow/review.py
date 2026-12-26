@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import albumstate
+from . import albumstate, disclog
 from .config import log
 from .library import SYSTEM
 from .pipeline import process_folder
@@ -57,6 +57,26 @@ def _record(folder: Path, entry: dict) -> None:
         print(f"  note: could not record the review in {folder}: {e}")
 
 
+def _confirm_rip_issues(folder: Path) -> bool:
+    """Warn about rip problems noted in the album's ripflow.json and ask whether to go on.
+    True when there are none. Only y proceeds; Enter means no."""
+    lines = disclog.issue_lines(albumstate.load(folder))
+    if not lines:
+        return True
+    print("\n  !! WARNING: this album did not rip cleanly")
+    for line in lines:
+        print(f"  {line}")
+    while True:
+        try:
+            answer = input("  Proceed with the review? [y/N] ").strip().lower()
+        except EOFError:
+            return False
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("", "n", "no"):
+            return False
+
+
 def review(cfg: dict, root: Path, *, move: bool = False, include_skipped: bool = False,
            include_completed: bool = False, limit: int = 0,
            no_cover: bool = False, ignore_local_art: bool = False, only_local_art: bool = False,
@@ -81,10 +101,15 @@ def review(cfg: dict, root: Path, *, move: bool = False, include_skipped: bool =
           + ("" if include_completed or not done["applied"] else " (--include-completed for the done ones)"))
     if limit:
         todo = todo[:limit]
-    tally = {"applied": 0, "unchanged": 0, "skipped": 0, "has non-FLAC audio": 0, "not finished": 0}
+    tally = {"applied": 0, "unchanged": 0, "skipped": 0, "has non-FLAC audio": 0, "not finished": 0,
+             "held back (rip problems)": 0}
     try:
         for n, d in enumerate(todo, 1):
             print(f"\n{'=' * 78}\n[{n}/{len(todo)}] {d.relative_to(root) if d != root else d}")
+            if not _confirm_rip_issues(d):          # before any lookup
+                tally["held back (rip problems)"] += 1
+                print("  not reviewed and not recorded - it will come up again next time")
+                continue
             outcomes = process_folder(cfg, d, move=move, no_cover=no_cover, ignore_local_art=ignore_local_art,
                                       only_local_art=only_local_art, chooser=ask_release, confirm=True,
                                       show_art=show_art, prefer_discid=prefer_discid, always_ask=ask,
