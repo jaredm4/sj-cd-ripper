@@ -62,7 +62,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("review", help="go through an existing library album by album: process each "
                                       "one with a before/after check (process --ask), remembering "
                                       "which are done in each album's ripflow.json")
-    p.add_argument("root", type=Path, help="library, artist or album folder to go through")
+    p.add_argument("root", type=Path, nargs="?",
+                   help="library, artist or album folder to go through (default: [paths] ripped)")
     p.add_argument("--move", action="store_true", help="move files into the library (default: copy)")
     p.add_argument("--include-skipped", action="store_true",
                    help="also go through albums you skipped (s) in an earlier review")
@@ -122,7 +123,10 @@ def main(argv: list[str] | None = None) -> int:
         from .review import review
         if not interactive:
             raise SystemExit("review is attended: run it in a terminal")
-        return review(cfg, a.root, move=a.move, include_skipped=a.include_skipped,
+        root = a.root or cfg["paths"]["ripped"]     # config.load: the library when not set
+        if not root:
+            raise SystemExit("no folder given, and neither [paths] ripped nor library is set")
+        return review(cfg, root, move=a.move, include_skipped=a.include_skipped,
                       include_completed=a.include_completed, limit=a.limit,
                       no_cover=a.no_cover, ignore_local_art=a.ignore_local_art,
                       only_local_art=a.only_local_art, show_art=a.show_art, prefer_discid=a.prefer_discid,

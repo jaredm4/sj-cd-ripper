@@ -29,7 +29,7 @@ watch (daemon)        process <folder>
 Run from the folder that contains `ripflow.toml`. Ripped CDs are filed into `[paths] ripped`
 if it is set, otherwise into `[paths] library`; everything else goes into the library. Setting
 `ripped` to a local folder lets you rip there, check the results with
-`python -m ripflow review <ripped folder>` (add `--move` to empty it as you go), and file them
+`python -m ripflow review` (add `--move` to empty it as you go), and file them
 into a library that may be on another machine.
 
 | Command | What it does |
@@ -44,7 +44,7 @@ into a library that may be on another machine.
 | `python -m ripflow process <folder> --auto` | Never asks which release to use (see below). |
 | `python -m ripflow process <folder> --ask [--show-art]` | Shows a before/after table of every change and asks first (see below). |
 | `python -m ripflow discids <root> [--dry-run]` | Records the disc IDs found in rip logs (cyanrip, EAC, XLD, ripflow's own) in each album's `ripflow.json` (see below). |
-| `python -m ripflow review <root> [--ask] [--rescan] [--include-skipped] [--include-completed] [--prefer-discid]` | Goes through an existing library album by album, asking before any change (`--ask`: at every album), remembering where it got to (see below). |
+| `python -m ripflow review [<root>] [--move] [--ask] [--rescan] [--include-skipped] [--include-completed] [--prefer-discid]` | Goes through an existing library album by album, asking before any change (`--ask`: at every album), remembering where it got to (see below). |
 | `python -m ripflow covers <root> [--dry-run]` | Updates cover art across an existing library (see below). Audio files are not touched. |
 | `python -m ripflow verify <root>` | Whole-library integrity scan (replaces `check_flac.sh`, same TSV idea). |
 
@@ -229,30 +229,43 @@ is shown as a hint ("(1995 remaster)").
 another release or change the title comment. `review` passes over an album where nothing would
 change (no renames, no tag changes, the same cover image and embedded art, dynamic range and
 ReplayGain already measured, no animated cover to look for): the log says `No changes needed`
-and nothing is written or copied. To be asked about such an album, run `process --ask` on it.
+and nothing is written. This applies only to an album already in its library folder: one anywhere
+else is still shown, and copied (or moved) in when you answer `y`. To be asked about such an album, run `process --ask` on it.
 
 Anything else, or just Enter, asks again; upper or lower case both work. `--show-art` opens
 that picture for every album without asking (`v` is not offered with `--no-cover`). Renaming old cover files and making an
 animated cover wait for your `y`. If MusicBrainz cannot be reached, the album is left alone.
 
+### Moving safely, and folders that already exist
+
+`--move` into another folder copies everything first and reads each copy back against its
+original; the originals are deleted only once the whole album is filed. If something fails before
+that, the copies are removed and you can simply run it again.
+
+If the album's folder already holds other tracks, `review` and `process --ask` ask before adding
+to it: `m` adds the files, `c` gives your album a title comment (and so its own folder), `s` skips.
+Other discs of the same release join without asking. Plain `process` leaves such an album where
+it is. `watch` and `rip` are not affected.
+
 ### Going through a whole library: `review`
 
 `python -m ripflow review <root>` finds every album folder under `<root>` (a library, one
-artist, or one album) and processes each, one at a time, showing what would change and asking
-before anything is written; an album with nothing to change is passed with "No changes needed".
+artist, or one album; default `[paths] ripped`, or the library if that is not set) and processes each, one at a time, showing what would change and asking
+before anything is written; an album already in its library folder with nothing to change is
+passed with "No changes needed".
 With `--ask` it stops at every album, unchanged ones too: first an overview of the album as
 MusicBrainz's data will be written (album artist, album and whose title comment it is, date,
 label, catalog number, barcode, genre, the folder, and every track's title - with its artist
 when that isn't the album artist, and its file name when that differs from the title), then the
 table and the usual question, so you can still change the comment (`c`), the cover (`l`, `v`)
-or the release. `y` on an album with nothing to change writes nothing. With
+or the release. `y` on an album in its library folder with nothing to change writes nothing. With
 `--include-skipped` / `--include-completed` those albums are asked about too. An album folder is a folder with FLAC files and no folders with FLAC files below it;
 FLAC files lying in an artist folder next to its album folders are not part of any album and
 are ignored (listed at the start). An album folder that also holds other audio files (`.opus`,
 `.mp3`, `.m4a`...) is left alone and not recorded, so it comes up again once it holds only
 FLAC; `process` does the same, since it would see too few tracks to match the album and
 would leave the other files behind. Files go to `[paths] library` as with `process` - copied,
-unless `--move` - so you can check the new folders before putting them in place of the old.
+unless `--move` (which also removes the artist folder if that leaves it empty) - so you can check the new folders before putting them in place of the old.
 
 Your answer is saved in the album's `ripflow.json` (`"review": {"result": "applied",
 "unchanged" or "skipped", "date", "release"}`), in the source folder and, when the album was filed, in the new
@@ -477,6 +490,8 @@ moves each album's entry into its `ripflow.json`, after which the old file can b
 - `review` does not measure again what an album already has: when every track has the dynamic range
   tags (and, separately, the ReplayGain tags), they are kept as they are and the before/after table
   says `Tags kept`; a missing set says `measured after you confirm` / `rsgain runs after you confirm`.
+  The exception is tracks joining an album folder that already has others (disc 2 after disc 1 was
+  filed): both are measured again, over the whole album.
   `review --rescan` measures dynamic range and runs rsgain again regardless (the table then says
   "again", and an album with nothing else to change is no longer passed over). `process` and
   `watch` always measure.

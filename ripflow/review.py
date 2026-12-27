@@ -87,9 +87,13 @@ def review(cfg: dict, root: Path, *, move: bool = False, include_skipped: bool =
     albums, loose = find_albums(root)
     for d in loose:
         print(f"note: FLAC files directly in {d} are not part of an album folder - ignored")
+    library = Path(cfg["paths"]["library"]).resolve()
     todo, done = [], {"applied": 0, "skipped": 0}
     for d in albums:
         result = (albumstate.load(d).get(KEY) or {}).get("result")
+        # "unchanged" outside the library was recorded by a version that did not file such albums
+        if result == "unchanged" and library not in d.resolve().parents:
+            result = None
         if (result in ("applied", "unchanged") and not include_completed) or \
                 (result == "skipped" and not include_skipped):
             done["skipped" if result == "skipped" else "applied"] += 1

@@ -141,6 +141,25 @@ def ask_conflict() -> str:
         print("  please answer c or s")
 
 
+def ask_merge(comment: bool = False) -> str:
+    """The album's folder already holds other tracks: m (add these to it), c (give this album a
+    title comment, so it gets its own folder) or s (skip for now)."""
+    prompt = ("m = add these files to it" + (", c = add a comment to this album's title (its own folder)"
+              if comment else "") + ", s = skip for now: ")
+    while True:
+        try:
+            answer = input(prompt).strip().lower()
+        except EOFError:
+            return "s"
+        if answer in ("m", "merge"):
+            return "m"
+        if comment and answer in ("c", "comment"):
+            return "c"
+        if answer in ("s", "skip", ""):
+            return "s"
+        print("  please answer " + ("m, c or s" if comment else "m or s"))
+
+
 def ask(view=None, check=None, comment: bool = False, local: bool = False) -> str:
     """y, n, s, or a MusicBrainz release id ("id:<mbid>") pasted as an id or a link. Anything
     else (or just Enter) asks again; case does not matter. With `view` (a function), v calls it

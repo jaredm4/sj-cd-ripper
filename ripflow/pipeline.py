@@ -4,6 +4,7 @@ Used directly by `ripflow process <folder>` and by the disc watcher after each r
 """
 from __future__ import annotations
 
+import filecmp
 import fnmatch
 import io
 import os
@@ -607,6 +608,13 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         out.problems.append(problem)
         out.dest = None
         return _finish(cfg, out, dry_run)
+    # adding to a folder that holds other tracks needs a yes (asked below, after the table); with
+    # nobody to ask, the album is left where it is
+    merge = "" if rip or _same(src_dir, dest_dir) else _other_tracks(dest_dir, items, album)
+    if merge and not confirm and not dry_run:
+        out.problems.append(f"{merge} - nothing moved; run with --ask to choose")
+        out.dest = None
+        return _finish(cfg, out, dry_run)
     if dry_run:
         say("\n(dry run - nothing was changed)")
         return _finish(cfg, out, dry_run)
@@ -727,9 +735,13 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     # Dynamic range / ReplayGain already on every track of an existing album: kept, not measured again
     # (review without --rescan). A fresh rip always measures.
     tagged = lambda *keys: bool(items) and all(it.info.tag(k) for it in items for k in keys)
-    keep_dr = (measured == "keep" and rip is None and cfg["dr"]["enabled"]
+    # Not when joining tracks already in another folder (disc 2 after disc 1 was filed): the album
+    # values have to be worked out over all of them.
+    joining = not _same(src_dir, dest_dir) and dest_dir.is_dir() and any(dest_dir.glob("*.flac"))
+    may_keep = measured == "keep" and rip is None and not joining
+    keep_dr = (may_keep and cfg["dr"]["enabled"]
                and tagged("DYNAMIC RANGE", "ALBUM DYNAMIC RANGE"))
-    keep_rg = (measured == "keep" and rip is None and cfg["rsgain"]["enabled"]
+    keep_rg = (may_keep and cfg["rsgain"]["enabled"]
                and tagged("REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_ALBUM_GAIN"))
 
     # --ask: show everything that is about to change and wait for your answer ---------
@@ -780,12 +792,17 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
                 say("\n  No changes needed - nothing was written")
             return _finish(cfg, out, dry_run)
         # (with always_ask - `process --ask`, `review --ask` - you are asked anyway)
-        nothing = _nothing_to_change(rows, same_embed, cover)
+        # only an album already in its library folder can be left alone: one anywhere else (e.g.
+        # under [paths] ripped) still has to be copied or moved in, even with nothing else to change
+        in_place = _same(src_dir, dest_dir)
+        nothing = in_place and _nothing_to_change(rows, same_embed, cover)
         if not always_ask and nothing:
             return _no_change()
         print(changes.render(rows) if rows else "(no changes to tags, names or art)")
         summary = _change_summary(rows, same_embed, cover)
-        print(f"Changes: {summary}" if summary else "Changes: none - y writes nothing")
+        unchanged_note = "none - y writes nothing" if in_place else \
+            f"none to the album itself - y {'moves' if move else 'copies'} it into the library"
+        print(f"Changes: {summary or unchanged_note}")
         art_shown = cfg["cover"]["enabled"] and not no_cover
         view = (lambda: _show_art(cfg, src_dir, dest_dir, files, cover, no_cover)) if art_shown else None
         if show_art and view:
@@ -840,6 +857,22 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
             return _finish(cfg, out, dry_run)
         if nothing:
             return _no_change()               # y with nothing to change: nothing is written
+        if merge:
+            print(f"\n  {merge}")
+            choice = changes.ask_merge(comment=bool(album))
+            if choice == "c":
+                hint = _folder_comment(src_dir.name, album.title)
+                return _process_album(cfg, mb, files, infos, move=move, dry_run=dry_run, forced_release=album.mbid,
+                                      rip=rip, no_cover=no_cover, ignore_local_art=ignore_local_art,
+                                      only_local_art=only_local_art, pin_local=pin_local, chooser=chooser,
+                                      confirm=confirm, always_ask=always_ask, measured=measured,
+                                      show_art=show_art, checks=checks, prefer_discid=prefer_discid,
+                                      ndiscs=ndiscs,
+                                      title_comment=changes.ask_comment(album.bare_title, _suffix_of(album), hint))
+            if choice == "s":
+                out.problems.append(f"{merge} - skipped for now")
+                out.dest = None
+                return _finish(cfg, out, dry_run)
         out.decision = "applied"
         say("\n  you confirmed the changes")
         if cfg["cover"]["enabled"] and not no_cover and (not unknown or only_local_art) and dest_dir.is_dir():
@@ -889,165 +922,218 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
         except Exception as e:
             out.problems.append(f"dynamic range measurement failed: {e!r}")
 
+    if keep_rg:                               # the retag drops them: carry them into what step 6 writes
+        _carry_tags(items, lambda k: k.startswith("REPLAYGAIN_"))
+
     # 6. file + tag ------------------------------------------------------------
     # Within the album's own folder a new name is a rename; copying would leave the old file beside it.
-    moving = move or _same(src_dir, dest_dir)
-    relocate = shutil.move if moving else shutil.copy2
+    in_place = _same(src_dir, dest_dir)
+    moving = move or in_place
+    # A move to another folder copies (and checks) everything first; the originals are deleted only
+    # once the whole album is filed. A failure before that removes the copies again.
+    checked = move and not in_place
+    originals: list[Path] = []             # to delete at the end of a checked move
+    created: list[Path] = []               # copies made by this run, removed again if it fails
+
+    def relocate(a: str, b: str) -> None:
+        if in_place:
+            shutil.move(a, b)              # a rename within the album's own folder
+            return
+        if not Path(b).exists():
+            created.append(Path(b))
+        _copy_checked(a, b)
+        if checked:
+            originals.append(Path(a))
+
+    def discard(f: Path) -> None:
+        if checked:
+            originals.append(f)
+        else:
+            f.unlink()
+
     final_dir = dest_dir
-    if stage_dir:
-        stage_dir.mkdir(parents=True)
-        dest_dir = stage_dir                  # everything below is written here, renamed at the end
-        targets = [stage_dir / t.name for t in targets]
+    try:
+        if stage_dir:
+            stage_dir.mkdir(parents=True)
+            dest_dir = stage_dir                  # everything below is written here, renamed at the end
+            targets = [stage_dir / t.name for t in targets]
         for d in subdirs:
-            (shutil.move if moving else shutil.copytree)(str(d), str(stage_dir / d.name))
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    for f, t in extras:
-        if not f.exists():
-            continue                          # renamed during this run (a parked cover); see below
-        if t.exists():
-            say(f"  extra not copied, {t.name} already exists in the destination")
-            continue
-        relocate(str(f), str(t))
-    if lyric_plan:
-        for path, text in lyric_plan.writes:
-            if not path.exists():
-                path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-        for path in lyric_plan.drop:
-            if path.is_file() and path.parent == dest_dir:
-                path.unlink()             # plain lyrics that would hide the new synced ones
-    for it, tgt in zip(items, targets):
-        if not _same(it.src, tgt):
-            relocate(str(it.src), str(tgt))
-        if it.tags is not None or cover:
-            write_tags(tgt, it.tags if it.tags is not None else it.info.tags,
-                       picture=cover.embed if cover else None)
-            after = read_info(tgt)
-            if (after.md5, after.total_samples) != (it.info.md5, it.info.total_samples):
-                out.problems.append(f"header changed unexpectedly after tagging: {tgt.name}")
-    if animated:
-        write_replacing(dest_dir / "cover.webp", animated.webp)
-    elif keep_anim and keep_anim.parent != dest_dir and not (dest_dir / "cover.webp").exists():
-        # (an oversized one too, when no new one could be made: better than none)
-        relocate(str(keep_anim), str(dest_dir / "cover.webp"))
-        say("  animated cover.webp brought along from the source folder")
-    if cover:
-        say(f"  still cover {settle_still(dest_dir, cfg, cover.jpeg)}")
-    if dr_rows and cfg["dr"]["write_tags"]:
-        # the set's other discs get the set's album value too
-        for f, info in other_discs_dr:
-            if info.tag("ALBUM DYNAMIC RANGE") != str(album_dr):
-                write_tags(f, {**info.tags, "ALBUM DYNAMIC RANGE": [str(album_dr)]})
-    if dr_rows and cfg["dr"]["write_log"]:
-        if disc_total > 1:
-            # one log per disc, each with that disc's own value
-            for d in sorted({dd for _, _, dd in dr_rows}):
-                rows = [(n, t) for n, t, dd in dr_rows if dd == d]
-                write_dr_log(dest_dir / f"dr-disc{d}.txt", artist, title,
-                             int(round(sum(t.dr for _, t in rows) / len(rows))), rows)
-            old = dest_dir / "dr.txt"             # a whole-set log from before: replaced by these
-            if old.is_file():
-                old.unlink()
-        else:
-            write_dr_log(dest_dir / "dr.txt", artist, title, album_dr, [(n, t) for n, t, _ in dr_rows])
+            if in_place:
+                shutil.move(str(d), str(stage_dir / d.name))
+            else:
+                shutil.copytree(str(d), str(stage_dir / d.name), copy_function=_copy_checked)
+                if checked:
+                    originals.append(d)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for f, t in extras:
+            if not f.exists():
+                continue                          # renamed during this run (a parked cover); see below
+            if t.exists():
+                say(f"  extra not copied, {t.name} already exists in the destination")
+                continue
+            relocate(str(f), str(t))
+        if lyric_plan:
+            for path, text in lyric_plan.writes:
+                if not path.exists():
+                    path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+            for path in lyric_plan.drop:
+                if path.is_file() and path.parent == dest_dir:
+                    path.unlink()             # plain lyrics that would hide the new synced ones
+        for it, tgt in zip(items, targets):
+            if not _same(it.src, tgt):
+                relocate(str(it.src), str(tgt))
+            if it.tags is not None or cover:
+                write_tags(tgt, it.tags if it.tags is not None else it.info.tags,
+                           picture=cover.embed if cover else None)
+                after = read_info(tgt)
+                if (after.md5, after.total_samples) != (it.info.md5, it.info.total_samples):
+                    out.problems.append(f"header changed unexpectedly after tagging: {tgt.name}")
+        if animated:
+            write_replacing(dest_dir / "cover.webp", animated.webp)
+        elif keep_anim and keep_anim.parent != dest_dir and not (dest_dir / "cover.webp").exists():
+            # (an oversized one too, when no new one could be made: better than none)
+            relocate(str(keep_anim), str(dest_dir / "cover.webp"))
+            say("  animated cover.webp brought along from the source folder")
+        if cover:
+            say(f"  still cover {settle_still(dest_dir, cfg, cover.jpeg)}")
+        if dr_rows and cfg["dr"]["write_tags"]:
+            # the set's other discs get the set's album value too
+            for f, info in other_discs_dr:
+                if info.tag("ALBUM DYNAMIC RANGE") != str(album_dr):
+                    write_tags(f, {**info.tags, "ALBUM DYNAMIC RANGE": [str(album_dr)]})
+        if dr_rows and cfg["dr"]["write_log"]:
+            if disc_total > 1:
+                # one log per disc, each with that disc's own value
+                for d in sorted({dd for _, _, dd in dr_rows}):
+                    rows = [(n, t) for n, t, dd in dr_rows if dd == d]
+                    write_dr_log(dest_dir / f"dr-disc{d}.txt", artist, title,
+                                 int(round(sum(t.dr for _, t in rows) / len(rows))), rows)
+                old = dest_dir / "dr.txt"             # a whole-set log from before: replaced by these
+                if old.is_file():
+                    old.unlink()
+            else:
+                write_dr_log(dest_dir / "dr.txt", artist, title, album_dr, [(n, t) for n, t, _ in dr_rows])
 
-    if keep_dr and cfg["dr"]["write_log"] and not moving:
-        for f in sorted(src_dir.iterdir()):
-            if (f.name == "dr.txt" or fnmatch.fnmatchcase(f.name, "dr-disc*.txt")) and f.is_file() \
-                    and not (dest_dir / f.name).exists():
-                shutil.copy2(f, dest_dir / f.name)
+        if keep_dr and cfg["dr"]["write_log"] and not moving:
+            for f in sorted(src_dir.iterdir()):
+                if (f.name == "dr.txt" or fnmatch.fnmatchcase(f.name, "dr-disc*.txt")) and f.is_file() \
+                        and not (dest_dir / f.name).exists():
+                    shutil.copy2(f, dest_dir / f.name)
 
-    # 7. ReplayGain (rsgain scans the whole album folder and writes its own tags) ---
-    if keep_rg:
-        say("\n== ReplayGain ==\n  tags kept, rsgain not run (review --rescan runs it again)")
-        _carry_tags(items, lambda k: k.startswith("REPLAYGAIN_"))
-    elif cfg["rsgain"]["enabled"]:
-        exe = shutil.which(cfg["tools"]["rsgain"])
-        if not exe:
-            out.problems.append("rsgain not found - ReplayGain tags not written (set [tools] rsgain)")
-        else:
-            cmd = [exe, *[str(a).replace("{album}", str(dest_dir)) for a in cfg["rsgain"]["args"]]]
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=3600,
-                                   stdin=subprocess.DEVNULL, cwd=dest_dir)
-                gained = sum(1 for t in targets if read_info(t).tag("REPLAYGAIN_TRACK_GAIN"))
-                say(f"\n== ReplayGain ==\n  rsgain exit code {r.returncode}; {gained}/{len(targets)} tracks tagged")
-                if r.returncode != 0 or gained != len(targets):
-                    out.problems.append(f"rsgain did not tag every track (exit {r.returncode}): "
-                                        + (r.stderr or r.stdout).strip()[-300:])
-            except (OSError, subprocess.SubprocessError, FlacError) as e:
-                out.problems.append(f"rsgain failed: {e!r}")
-    if rip and rip.log_path and rip.log_path.is_file():
-        shutil.copy2(rip.log_path, dest_dir / ("rip.log" if disc_total == 1 else f"rip-disc{disc}.log"))
-    if unknown and (discid or toc):
-        lines = [f"discid={discid or toc.discid}"]
-        if toc:
-            lines += [f"toc={toc.toc_param}", "# To add this disc to MusicBrainz, open:", toc.attach_url]
-        (dest_dir / "discid.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    elif (src_dir / "discid.txt").is_file() and move and not _same(src_dir, dest_dir):
-        (src_dir / "discid.txt").unlink()
-    # a ripped disc: its disc ID, exact TOC and the disc's own barcode, for later `process` runs
-    discs = dict(memory.get(disclog.KEY) or {})
-    if not rip:
-        discs = disclog.carry_issues(discs, albumstate.load(src_dir), disc if len(discs_here) == 1 else None)
-        if discs != (memory.get(disclog.KEY) or {}):
+        # 7. ReplayGain (rsgain scans the whole album folder and writes its own tags) ---
+        if keep_rg:
+            say("\n== ReplayGain ==\n  tags kept, rsgain not run (review --rescan runs it again)")
+        elif cfg["rsgain"]["enabled"]:
+            exe = shutil.which(cfg["tools"]["rsgain"])
+            if not exe:
+                out.problems.append("rsgain not found - ReplayGain tags not written (set [tools] rsgain)")
+            else:
+                cmd = [exe, *[str(a).replace("{album}", str(dest_dir)) for a in cfg["rsgain"]["args"]]]
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=3600,
+                                       stdin=subprocess.DEVNULL, cwd=dest_dir)
+                    gained = sum(1 for t in targets if read_info(t).tag("REPLAYGAIN_TRACK_GAIN"))
+                    say(f"\n== ReplayGain ==\n  rsgain exit code {r.returncode}; {gained}/{len(targets)} tracks tagged")
+                    if r.returncode != 0 or gained != len(targets):
+                        out.problems.append(f"rsgain did not tag every track (exit {r.returncode}): "
+                                            + (r.stderr or r.stdout).strip()[-300:])
+                except (OSError, subprocess.SubprocessError, FlacError) as e:
+                    out.problems.append(f"rsgain failed: {e!r}")
+        if rip and rip.log_path and rip.log_path.is_file():
+            shutil.copy2(rip.log_path, dest_dir / ("rip.log" if disc_total == 1 else f"rip-disc{disc}.log"))
+        if unknown and (discid or toc):
+            lines = [f"discid={discid or toc.discid}"]
+            if toc:
+                lines += [f"toc={toc.toc_param}", "# To add this disc to MusicBrainz, open:", toc.attach_url]
+            (dest_dir / "discid.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        elif (src_dir / "discid.txt").is_file() and move and not _same(src_dir, dest_dir):
+            discard(src_dir / "discid.txt")
+        # a ripped disc: its disc ID, exact TOC and the disc's own barcode, for later `process` runs
+        discs = dict(memory.get(disclog.KEY) or {})
+        if not rip:
+            discs = disclog.carry_issues(discs, albumstate.load(src_dir), disc if len(discs_here) == 1 else None)
+            if discs != (memory.get(disclog.KEY) or {}):
+                learned[disclog.KEY] = discs
+        if rip and rip.discid and rip.log_path and rip.log_path.is_file():
+            rtoc, logged, mcn = disclog.from_cyanrip(disclog.read_text(rip.log_path))
+            if rtoc and rtoc.discid == rip.discid:
+                entry = disclog.DiscLog(rtoc, "rip.log" if disc_total == 1 else f"rip-disc{disc}.log",
+                                        disc, mcn).entry(albumstate.today())
+            else:
+                entry = {"discid": rip.discid, "from": "rip", "recorded": albumstate.today()}
+            discs[str(disc or 1)] = entry
             learned[disclog.KEY] = discs
-    if rip and rip.discid and rip.log_path and rip.log_path.is_file():
-        rtoc, logged, mcn = disclog.from_cyanrip(disclog.read_text(rip.log_path))
-        if rtoc and rtoc.discid == rip.discid:
-            entry = disclog.DiscLog(rtoc, "rip.log" if disc_total == 1 else f"rip-disc{disc}.log",
-                                    disc, mcn).entry(albumstate.today())
-        else:
-            entry = {"discid": rip.discid, "from": "rip", "recorded": albumstate.today()}
-        discs[str(disc or 1)] = entry
-        learned[disclog.KEY] = discs
-    elif learned_disc and not disclog.stored(memory, learned_disc[0]):
-        # read from the folder's rip log this time: record it for next time
-        n = str(learned_disc[0])
-        discs[n] = {**(discs.get(n) or {}), **learned_disc[1]}
-        learned[disclog.KEY] = discs
-    if rip:
-        # this rip's verdict replaces whatever an earlier rip of the disc noted
-        n = str(disc or 1)
-        entry = {k: v for k, v in (discs.get(n) or {}).items() if k != disclog.ISSUES}
-        if issues:
-            entry[disclog.ISSUES] = issues
-        if entry or n in discs:
-            discs[n] = entry
+        elif learned_disc and not disclog.stored(memory, learned_disc[0]):
+            # read from the folder's rip log this time: record it for next time
+            n = str(learned_disc[0])
+            discs[n] = {**(discs.get(n) or {}), **learned_disc[1]}
             learned[disclog.KEY] = discs
-    # a title comment you chose stays with the album for this release
-    if album and title_comment is not None and not rip:
-        learned[TITLE_COMMENT] = {"text": title_comment, "release": album.mbid}
-    if pin_local and not rip:
-        learned[COVER_CHOICE] = (memory.get(COVER_CHOICE) if pinned else None) or \
-            {"source": "local", "chosen": albumstate.today()}
-    unpinned = ignore_local_art and COVER_CHOICE in memory and not pin_local
-    if unpinned:
-        memory = {k: v for k, v in memory.items() if k != COVER_CHOICE}   # you looked online again
-    # album memory: whatever the source folder knew, plus what was learned now
-    if memory or learned or unpinned:
-        albumstate.save(dest_dir, {**memory, **learned})
-        if move and not _same(src_dir, dest_dir) and (src_dir / albumstate.FILE).is_file():
-            (src_dir / albumstate.FILE).unlink()
-    if not rip and not _same(src_dir, dest_dir):
-        # the rip logs of an earlier `watch`/`rip` (rip.log, rip-disc2.log...) come along, copied
-        # or moved like the tracks; they describe how the audio was read, which stays true
-        for extra in sorted(src_dir.iterdir(), key=lambda f: natural_key(f.name)):
-            name = extra.name.lower()
-            if extra.is_file() and (name == "rip.log" or fnmatch.fnmatchcase(name, "rip-disc*.log")) \
-                    and not (dest_dir / extra.name).exists():
-                relocate(str(extra), str(dest_dir / extra.name))
-                say(f"  rip log brought along: {extra.name}")
-    if move and not _same(src_dir, dest_dir):
-        for old in src_dir.glob("ripflow-report*.log"):  # it describes the files as they were
-            old.unlink()
-    if stage_dir:
-        _settle_stage(cfg, out, src_dir, stage_dir, final_dir, moving, covers_managed, dropped_plain, say)
-        dest_dir = final_dir
-    elif move and not _same(src_dir, dest_dir) and src_dir.is_dir():
-        for f in dropped_files(cfg, src_dir):
-            f.unlink()                        # [files] drop
-        if not any(src_dir.iterdir()):
-            src_dir.rmdir()
+        if rip:
+            # this rip's verdict replaces whatever an earlier rip of the disc noted
+            n = str(disc or 1)
+            entry = {k: v for k, v in (discs.get(n) or {}).items() if k != disclog.ISSUES}
+            if issues:
+                entry[disclog.ISSUES] = issues
+            if entry or n in discs:
+                discs[n] = entry
+                learned[disclog.KEY] = discs
+        # a title comment you chose stays with the album for this release
+        if album and title_comment is not None and not rip:
+            learned[TITLE_COMMENT] = {"text": title_comment, "release": album.mbid}
+        if pin_local and not rip:
+            learned[COVER_CHOICE] = (memory.get(COVER_CHOICE) if pinned else None) or \
+                {"source": "local", "chosen": albumstate.today()}
+        unpinned = ignore_local_art and COVER_CHOICE in memory and not pin_local
+        if unpinned:
+            memory = {k: v for k, v in memory.items() if k != COVER_CHOICE}   # you looked online again
+        # album memory: whatever the source folder knew, plus what was learned now
+        if memory or learned or unpinned:
+            albumstate.save(dest_dir, {**memory, **learned})
+            if move and not _same(src_dir, dest_dir) and (src_dir / albumstate.FILE).is_file():
+                discard(src_dir / albumstate.FILE)
+        if not rip and not _same(src_dir, dest_dir):
+            # the rip logs of an earlier `watch`/`rip` (rip.log, rip-disc2.log...) come along, copied
+            # or moved like the tracks; they describe how the audio was read, which stays true
+            for extra in sorted(src_dir.iterdir(), key=lambda f: natural_key(f.name)):
+                name = extra.name.lower()
+                if extra.is_file() and (name == "rip.log" or fnmatch.fnmatchcase(name, "rip-disc*.log")) \
+                        and not (dest_dir / extra.name).exists():
+                    relocate(str(extra), str(dest_dir / extra.name))
+                    say(f"  rip log brought along: {extra.name}")
+        if move and not _same(src_dir, dest_dir):
+            for old in src_dir.glob("ripflow-report*.log"):  # it describes the files as they were
+                discard(old)
+        filed = True
+        if stage_dir:
+            filed = _settle_stage(cfg, out, src_dir, stage_dir, final_dir, moving, covers_managed, dropped_plain, say,
+                                  originals if checked else None)
+            dest_dir = final_dir
+        elif checked:
+            originals += dropped_files(cfg, src_dir)          # [files] drop
+    except BaseException as e:
+        if not in_place:                   # only copies to remove: the originals are all still there
+            if stage_dir:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+            else:
+                for f in created:
+                    f.unlink(missing_ok=True)
+        if not isinstance(e, (OSError, FlacError)):
+            raise
+        out.problems.append(f"filing failed ({e}) - "
+                            + ("sort out the folder by hand" if in_place else
+                               f"the copies were removed, the originals are untouched in {src_dir}"))
+        out.decision, out.dest = "", None
+        return _finish(cfg, out, dry_run)
+    if checked and filed:
+        if stage_dir:
+            _clear_source(out, src_dir, originals, say)
+        else:
+            for f in originals:
+                f.unlink(missing_ok=True)
+            if src_dir.is_dir() and not any(src_dir.iterdir()):
+                src_dir.rmdir()
+    if move:
+        _remove_empty_parent(cfg, src_dir, say)
     out.album_report = dest_dir / (f"ripflow-report-disc{disc}.log" if lone_disc else REPORT)
     return _finish(cfg, out, dry_run)
 
@@ -1055,12 +1141,89 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
 LEFTOVERS = " (ripflow leftovers)"
 
 
+def _copy_checked(src, dst) -> None:
+    """Copy a file and read the copy back against the original."""
+    shutil.copy2(src, dst)
+    if not filecmp.cmp(src, dst, shallow=False):
+        raise OSError(f"the copy of {Path(src).name} differs from the original")
+
+
+def _other_tracks(dest_dir: Path, items, album) -> str:
+    """Why filing into dest_dir needs a yes: it already holds tracks that are not simply other
+    discs of this release. "" when there is nothing to ask about."""
+    have = sorted(dest_dir.glob("*.flac")) if dest_dir.is_dir() else []
+    ours = {it.disc for it in items}
+
+    def other_disc(f: Path) -> bool:
+        try:
+            info = read_info(f)
+        except (FlacError, OSError):
+            return False
+        return info.tag("MUSICBRAINZ_ALBUMID") == album.mbid and lead_int(info.tag("DISCNUMBER"), 1) not in ours
+
+    if not have or (album and all(map(other_disc, have))):
+        return ""
+    return f"the folder already holds {len(have)} other track(s) (e.g. {have[0].name}): {dest_dir}"
+
+
+def _clear_source(out, src_dir: Path, originals: list, say) -> None:
+    """After a checked move: everything is in place, so delete the originals."""
+    for f in originals:
+        try:
+            if f.is_dir():
+                shutil.rmtree(f)
+            else:
+                f.unlink(missing_ok=True)
+        except OSError as e:
+            out.problems.append(f"copied, but could not delete the original {f.name} ({e})")
+    _tidy_source(out, src_dir, say)
+
+
+def _tidy_source(out, src_dir: Path, say) -> None:
+    """Remove the emptied source folder, or rename it when it still holds something."""
+    try:
+        left = sorted(p.name for p in src_dir.iterdir())
+        if not left:
+            src_dir.rmdir()
+            return
+        spare = src_dir.with_name(src_dir.name + LEFTOVERS)
+        n = 2
+        while spare.exists():
+            spare = src_dir.with_name(f"{src_dir.name}{LEFTOVERS[:-1]} {n})")
+            n += 1
+        src_dir.rename(spare)
+        out.problems.append(f"files ripflow did not take are in {spare.name}: {', '.join(left[:5])}"
+                            + (" ..." if len(left) > 5 else ""))
+        say(f"  left in {spare}: {', '.join(left)}")
+    except OSError as e:
+        out.problems.append(f"could not tidy up {src_dir} ({e})")
+
+
+def _remove_empty_parent(cfg: dict, src_dir: Path, say) -> None:
+    """After a move took the album folder away, remove the folder that held it (the artist folder)
+    if that is now empty. That one level only, and never the library, [paths] ripped or a drive."""
+    try:
+        parent = src_dir.resolve().parent
+        roots = {Path(cfg["paths"][k]).resolve() for k in ("library", "ripped")}
+        if src_dir.exists() or parent in roots or parent == parent.parent or any(parent.iterdir()):
+            return
+        parent.rmdir()
+        say(f"  removed the empty folder {parent}")
+    except OSError as e:
+        log.warning("could not remove the folder above %s: %s", src_dir, e)
+
+
 def _settle_stage(cfg, out, src_dir: Path, stage_dir: Path, final_dir: Path, moving: bool, covers_managed: bool,
-                  dropped_plain: list, say) -> None:
+                  dropped_plain: list, say,
+                  originals: list | None = None) -> bool:
     """End of a staged run. Moving: what is left in the source folder is either remade in the new
     folder (covers, dr.txt, old reports... - deleted) or something ripflow did not take (lyrics
     that fit no track): then the source folder is renamed "<name> (ripflow leftovers)" for you
-    to look at; otherwise it is removed. Then the new folder takes its final name."""
+    to look at; otherwise it is removed. Then the new folder takes its final name.
+
+    With `originals` (a checked move) nothing in the source is touched: what comes along is copied,
+    and what is to be deleted is added to the list. False when the new folder could not be given
+    its name, so the originals should stay."""
     if moving and src_dir.is_dir():
         # A file of the kind ripflow writes is deleted only when the new folder has its
         # replacement; otherwise (your own cover-static.webp, a cover.webp with --ignore-local-art
@@ -1072,45 +1235,47 @@ def _settle_stage(cfg, out, src_dir: Path, stage_dir: Path, final_dir: Path, mov
         drlog = lambda n: n == "dr.txt" or fnmatch.fnmatchcase(n, "dr-disc*.txt")
         made = {q.name.lower() for q in stage_dir.iterdir()}
         drop = set(dropped_files(cfg, src_dir))
+        def delete(f: Path) -> None:
+            if originals is None:
+                f.unlink()
+            else:
+                originals.append(f)
+
+        def bring(f: Path) -> None:
+            if originals is None:
+                shutil.move(str(f), str(stage_dir / f.name))
+            else:
+                _copy_checked(f, stage_dir / f.name)
+                originals.append(f)
+
         for f in list(src_dir.iterdir()):
             n = f.name.lower()
-            if not f.is_file():
+            if not f.is_file() or (originals is not None and f in originals):
                 continue
             if f in dropped_plain or f in drop:
-                f.unlink()                    # [files] drop, or plain lyrics now hidden
+                delete(f)                     # [files] drop, or plain lyrics now hidden
             elif any(fnmatch.fnmatchcase(n, g) for g in kinds):
                 if n in made or (n in stills and stills & made) or (drlog(n) and any(map(drlog, made))):
-                    f.unlink()
+                    delete(f)
                 else:
-                    shutil.move(str(f), str(stage_dir / f.name))
+                    bring(f)
             elif f.suffix.lower() not in AUDIO | {".lrc", ".elrc"} and n not in made:
                 # anything else still here comes along too (e.g. renamed during this run, like a
                 # still cover.webp parked as cover-static.webp); only audio and lyrics that fit
                 # no track are left behind
-                shutil.move(str(f), str(stage_dir / f.name))
-        left = sorted(p.name for p in src_dir.iterdir())
-        if left:
-            spare = src_dir.with_name(src_dir.name + LEFTOVERS)
-            n = 2
-            while spare.exists():
-                spare = src_dir.with_name(f"{src_dir.name}{LEFTOVERS[:-1]} {n})")
-                n += 1
-            src_dir.rename(spare)
-            out.problems.append(f"files ripflow did not take are in {spare.name}: {', '.join(left[:5])}"
-                                + (" ..." if len(left) > 5 else ""))
-            say(f"  left in {spare}: {', '.join(left)}")
-        else:
-            src_dir.rmdir()
+                bring(f)
+        if originals is None:
+            _tidy_source(out, src_dir, say)
     for attempt in range(5):                  # Windows: a folder still open somewhere can't be renamed
         try:
             stage_dir.rename(final_dir)
-            return
+            return True
         except OSError as e:
             if attempt == 4:
                 out.problems.append(f"could not rename {stage_dir.name} to {final_dir.name} ({e}) - "
                                     f"the finished album is in {stage_dir}")
                 say(f"  the finished album is in {stage_dir}")
-                return
+                return False
             time.sleep(1 + attempt)
 
 
@@ -1308,8 +1473,8 @@ def _change_rows(cfg, src_dir, dest_dir, files, items, targets, extras, move, co
 
 
 def _nothing_to_change(rows, same_embed: bool, cover) -> bool:
-    """True when the --ask rows hold nothing that would change the album (copying it as it is
-    to another folder does not count)."""
+    """True when the --ask rows hold nothing that would change the album itself. Says nothing
+    about where the album is: the caller checks that it is already in its destination."""
     return all(_row_unchanged(r, same_embed, cover) for r in rows)
 
 
