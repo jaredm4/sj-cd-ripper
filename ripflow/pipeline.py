@@ -27,7 +27,7 @@ from .discid import Toc, toc_from_param, toc_from_samples
 from .flacfile import FlacError, FlacInfo, read_info, read_picture, write_tags
 from .musicbrainz import Album, MusicBrainz, build_album, identify, other_discs, release_fits, track_numbers
 from .ripper import RipResult
-from .util import AUDIO, NetworkError, NotFound, ascii_name, ascii_punctuation, similar, lead_int, natural_key, safe_component, safe_field
+from .util import AUDIO, NetworkError, NotFound, ascii_name, ascii_punctuation, similar, lead_int, natural_key, safe_component, safe_field, fit_stems
 from .verify import check_many, pick_decoder
 
 
@@ -553,15 +553,26 @@ def _process_album(cfg, mb, files, infos, *, move, dry_run, forced_release, rip,
     dest_dir = Path(root).joinpath(
         *[safe_component(part.format(**fields), is_dir=True) for part in naming["album_dir"].split("/")])
     pattern = naming["track_multidisc"] if disc_total > 1 else naming["track"]
-    targets = [dest_dir / (safe_component(pattern.format(
-                   track=it.track, title=safe_field(plain(it.title)),
-                   artist=safe_field(plain(it.info.tag("ARTIST") if it.tags is None
-                                           else it.tags.get("ARTIST", [artist])[0])),
-                   **{**fields, "disc": it.disc})) + ".flac") for it in items]
+    rows = [{**fields, "disc": it.disc, "track": it.track, "title": safe_field(plain(it.title)),
+             "artist": safe_field(plain(it.info.tag("ARTIST") if it.tags is None
+                                        else it.tags.get("ARTIST", [artist])[0]))} for it in items]
+    max_path = naming.get("max_path", 259)
+    if max_path:
+        stems, cuts, fitted = fit_stems(pattern, rows, os.path.abspath(dest_dir), max_path,
+                                        naming.get("min_name", 30))
+    else:
+        stems, cuts, fitted = [safe_component(pattern.format(**r)) for r in rows], {}, True
+    targets = [dest_dir / (s + ".flac") for s in stems]
     # one disc of a set on its own gets per-disc names for its logs (dr-disc2.txt...)
     lone_disc = len(discs_here) == 1 and disc_total > 1
     out.dest = dest_dir
     say(f"\n== Destination ==\n  {dest_dir}")
+    if cuts:
+        say(f"  file names shortened to keep paths within {max_path} characters: "
+            + ", ".join(f"{k} cut to at most {n}" for k, n in cuts.items() if k != "artist"))
+    if not fitted:
+        out.problems.append(f"some paths are still over {max_path} characters: the folder {dest_dir} "
+                            "leaves too little room for the file names")
     for it, tgt in zip(items, targets):
         say(f"  {it.src.name}  ->  {tgt.name}")
     covers_managed = cfg["cover"]["enabled"] and not no_cover

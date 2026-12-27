@@ -176,12 +176,36 @@ def safe_field(text: str) -> str:
     return _UNSAFE.sub("_", str(text)).strip()
 
 
-def safe_component(text: str, is_dir: bool = False, limit: int = 180) -> str:
+MIN_WORDS = 30              # cutting back to a whole word never leaves less than this
+# Linux filesystems (and so many SMB servers) allow 255 BYTES of UTF-8 per name; NTFS and macOS
+# count characters, which is never stricter. Room is left for ripflow's temporary names
+# (".ripflow-tmp-<folder>", "<file>.ripflow-tmp") and the "._" files macOS may add beside a file.
+FOLDER_BYTES = 255 - 13 - 2
+STEM_BYTES = 255 - 12 - 2 - len(".flac")
+
+
+def _cut(text: str, limit: int, floor: int = MIN_WORDS) -> str:
+    """At most `limit` characters, ending on a whole word if that keeps at least `floor`."""
+    if len(text) <= limit:
+        return text
+    space = text.rfind(" ", 0, limit + 1)
+    head = text[:space] if space >= floor else text[:limit]
+    trimmed = head.rstrip(" .,;-([{_")
+    return trimmed if len(trimmed) >= floor else head.rstrip()
+
+
+def safe_component(text: str, is_dir: bool = False, limit: int = 180,
+                   max_bytes: int | None = None) -> str:
     """One finished folder or file name (without extension). As in Picard, a leading
     period becomes an underscore ("...And Justice for All" -> "_..And Justice for All").
     Trailing periods are kept on file names; on folder names a trailing period also
     becomes an underscore ("P.O.D." -> "P.O.D_"), since Windows cannot store it."""
-    text = safe_field(text)[:limit].strip()
+    text = _cut(safe_field(text), limit)
+    max_bytes = max_bytes or (FOLDER_BYTES if is_dir else STEM_BYTES)
+    if len(text.encode("utf-8", "surrogatepass")) > max_bytes:
+        fitting = text.encode("utf-8", "surrogatepass")[:max_bytes].decode("utf-8", "ignore")
+        text = _cut(text, len(fitting))
+    text = text.strip()
     if is_dir and text.endswith("."):
         text = text[:-1] + "_"
     if text.startswith("."):
@@ -189,6 +213,43 @@ def safe_component(text: str, is_dir: bool = False, limit: int = 180) -> str:
     if not text or text.upper().split(".")[0] in _RESERVED:
         text += "_"
     return text
+
+
+MIN_TITLE = 10              # a track title is never cut shorter than this to make a path fit
+STEM_LIMIT = 180            # the longest file name (without extension) ripflow writes
+
+
+def _units(text: str) -> int:
+    """Length as Windows counts it: UTF-16 code units (an emoji is 2, é or 漢 is 1)."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def fit_stems(pattern: str, rows: list[dict], folder: str, max_path: int, floor: int,
+              suffix: int = 5) -> tuple[list[str], dict[str, int], bool]:
+    """File names (no extension) for one album, short enough that folder + name + extension stays
+    within max_path. Every track gets the same cut: first the album name, down to `floor`
+    characters, then the artist names, down to `floor`, and only then the titles; each ends on a
+    whole word where it can. A name also stays within STEM_BYTES. Folder names are not touched here. Returns (names, the cuts made {field: length}, whether everything fits)."""
+    room = min(STEM_LIMIT, max_path - _units(folder) - 1 - suffix)
+    caps: dict[str, int] = {}
+
+    def names() -> list[str]:
+        cut = lambda k, v: _cut(v, caps[k], MIN_TITLE if k == "title" else floor) if k in caps else v
+        return [safe_component(pattern.format(**{k: cut(k, v) for k, v in r.items()}),
+                               limit=10 ** 6, max_bytes=10 ** 6) for r in rows]
+
+    def fits() -> bool:
+        return all(_units(n) <= room and len(n.encode("utf-8", "surrogatepass")) <= STEM_BYTES
+                   for n in names())
+
+    for keys, low in ((("album",), floor), (("albumartist", "artist"), floor), (("title",), MIN_TITLE)):
+        if fits():
+            break
+        for n in range(max(len(r[k]) for r in rows for k in keys) - 1, low - 1, -1):
+            caps.update(dict.fromkeys(keys, n))
+            if fits():
+                break
+    return names(), caps, fits()
 
 
 def natural_key(text: str) -> list:

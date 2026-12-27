@@ -142,6 +142,8 @@ and 60 s. Only after that does ripflow give up on it. Change this under `[networ
 2. **Files** (fresh rips and existing FLACs): every FLAC is fully decoded; decoded sample count is
    compared with the header (catches truncation), decoder errors are captured, and the MD5 of
    the decoded audio is compared with the MD5 stored by the encoder.
+   A file the decoder cannot open at all (often a path over Windows' 259 characters) is reported
+   as CANT_OPEN, not TRUNCATED: its audio was not checked.
 3. **After tagging**: header length and MD5 are re-read to confirm the audio was not touched.
 
 ## How a release is chosen

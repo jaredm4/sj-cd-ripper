@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,13 +18,16 @@ from pathlib import Path
 
 from .flacfile import FlacError, read_info
 
-BAD = {"UNREADABLE", "TRUNCATED", "LONGER_THAN_HEADER", "DECODE_ERROR", "MD5_MISMATCH"}
+BAD = {"UNREADABLE", "TRUNCATED", "LONGER_THAN_HEADER", "DECODE_ERROR", "MD5_MISMATCH", "CANT_OPEN"}
+# what flac and ffmpeg say when they could not open the file at all (not: opened it, found it broken)
+_NOT_OPENED = re.compile(r"error_opening_file|can.?t open|cannot open|could not open|no such file"
+                         r"|permission denied|name too long", re.IGNORECASE)
 
 
 @dataclass
 class Check:
     path: Path
-    status: str                 # OK | NO_LENGTH | one of BAD
+    status: str                 # OK | NO_LENGTH | one of BAD (CANT_OPEN: nothing was checked)
     expected: int = 0
     decoded: int = 0
     missing_seconds: float = 0.0
@@ -39,7 +43,7 @@ class Check:
         return self.expected - self.decoded
 
     def row(self) -> str:
-        has_len = self.status not in ("NO_LENGTH", "UNREADABLE")
+        has_len = self.status not in ("NO_LENGTH", "UNREADABLE", "CANT_OPEN")
         return "\t".join(str(x) for x in (
             self.status, self.expected, self.decoded,
             self.missing if has_len else "-",
@@ -93,6 +97,10 @@ def check_flac(path: Path, decoder: tuple[str, str]) -> Check:
     prefix = f"{path}: "
     errs = " ".join(" ".join(l.replace(prefix, "").split()) for l in lines
                     if l.strip() and "md5 signature since it was unset" not in l.lower())
+    if proc.returncode != 0 and nbytes == 0 and _NOT_OPENED.search(errs):
+        if os.name == "nt" and len(str(path.absolute())) > 259:
+            errs += f" (the path is {len(str(path.absolute()))} characters; Windows' usual limit is 259)"
+        return Check(path, "CANT_OPEN", expected=info.total_samples, errors=errs)
     c = Check(path, "OK", expected=info.total_samples,
               decoded=nbytes // (info.channels * width), errors=errs)
     if int(info.md5, 16) == 0:

@@ -157,6 +157,12 @@ DEFAULTS: dict = {
         # Mac clients over SMB). Tags keep the accents. Characters with no ASCII form
         # (Japanese, Cyrillic, runes) are kept as they are.
         "ascii_filenames": True,
+        # Longest full path of a track, in characters (Windows' usual limit is 259; 0 = no limit).
+        # To fit, the album name in the FILE names is cut first, then the artist name, each no
+        # shorter than min_name, then the track titles, ending on a whole word where possible. Folder
+        # names are not cut for this (only for the 255-byte limit on any one name).
+        "max_path": 259,
+        "min_name": 30,
     },
 }
 

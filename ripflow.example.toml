@@ -128,6 +128,12 @@ library = 'D:\Music'             # finished albums land here: <library>/<artist>
 # track = "{albumartist} - {album} - {track:02d} {title}"
 # track_multidisc = "{albumartist} - {album} - {disc}-{track:02d} {title}"   # also available: {artist}, {year}
 # unknown_artist = "Unknown"
+# Longest full path of a track in characters (Windows' usual limit is 259; 0 = no limit). To fit,
+# the album name in the file names is cut first, then the artist name (neither below min_name),
+# then the track titles, ending on a whole word where possible. Folder names are not cut for this
+# (only for the 255-byte limit on any one name).
+# max_path = 259
+# min_name = 30
 # File and folder names in plain ASCII letters: Cortége -> Cortege, Motörhead -> Motorhead, like
 # Picard's "Replace non-ASCII characters" (an accented name can stop matching on a Mac over SMB).
 # The tags keep the accents. Characters with no ASCII form (Japanese, Cyrillic, runes) are kept.
